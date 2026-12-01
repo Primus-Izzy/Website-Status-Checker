@@ -1,429 +1,290 @@
-#!/usr/bin/env python3
 """
-Website Status Checker - Command Line Interface
+Command-line interface: ``website-status-checker`` / ``wsc``.
 
-A comprehensive CLI for checking website status at scale with features:
-- Batch processing of large datasets (100K+ URLs)
-- Concurrent processing with configurable limits
-- Progress tracking and resume capability
-- Multiple input/output formats
-- Comprehensive error handling and reporting
-- Performance optimization and monitoring
+Reads URLs from a CSV, Excel or text file, checks them concurrently and
+writes one result row per input row to a CSV, JSON or Excel file.
 """
 
 import argparse
 import asyncio
-import logging
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
-from ..core.checker import WebsiteStatusChecker
-from ..core.batch import BatchProcessor, BatchConfig
-from ..config import get_app_config
-from ..utils.secrets import validate_environment, get_env_info
-from ..utils.logging_config import setup_logging as setup_structured_logging, get_logger
+from website_status_checker import __version__
+
+from ..config import BatchConfig as BatchDefaults
+from ..config import CheckerConfig
+from ..core.batch import (
+    SUPPORTED_INPUT_FORMATS,
+    SUPPORTED_OUTPUT_FORMATS,
+    BatchConfig,
+    BatchProcessor,
+    InputFileError,
+    ProcessingStats,
+    progress_path_for,
+)
+from ..utils.logging_config import get_logger
+from ..utils.logging_config import setup_logging as setup_structured_logging
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+EXIT_INTERRUPTED = 130
 
 
-def setup_logging(verbose: bool = False, debug: bool = False, log_file: Optional[str] = None, json_format: bool = False):
-    """
-    Setup logging configuration using structured logging.
-
-    Args:
-        verbose: Enable verbose (INFO level) logging
-        debug: Enable debug logging
-        log_file: Optional log file path
-        json_format: Use JSON format for logs
-    """
-    # Determine log level
-    if debug:
-        level = "DEBUG"
-    elif verbose:
-        level = "INFO"
-    else:
-        level = "WARNING"
-
-    # Determine log format
-    log_format = "json" if json_format else "text"
-
-    # Setup structured logging
+def setup_logging(verbose: bool = False, debug: bool = False, log_file: Optional[str] = None,
+                  json_format: bool = False) -> None:
+    """Configure logging: WARNING by default, INFO with --verbose, DEBUG with --debug."""
+    level = "DEBUG" if debug else "INFO" if verbose else "WARNING"
     setup_structured_logging(
         log_level=level,
-        log_format=log_format,
+        log_format="json" if json_format else "text",
         log_file=log_file,
-        enable_console=True
+        enable_console=True,
     )
 
 
 def create_argument_parser() -> argparse.ArgumentParser:
-    """Create command line argument parser."""
-    
+    """Create the command-line argument parser."""
+    # Defaults can be set with DEFAULT_CONCURRENT, DEFAULT_TIMEOUT, DEFAULT_RETRY_COUNT,
+    # DEFAULT_BATCH_SIZE and SSL_VERIFY_DEFAULT (see .env.example).
+    checker_defaults = CheckerConfig()
+    batch_defaults = BatchDefaults()
     parser = argparse.ArgumentParser(
-        description='Website Status Checker - Check if websites are active at scale',
+        prog="website-status-checker",
+        description="Check whether the websites listed in a CSV, Excel or text file are up.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog='''
+        epilog="""
+Every input row produces one output row. status_result is one of:
+  active (2xx), inactive (other HTTP status), error, timeout, invalid_url
+
 Examples:
-  # Basic usage
-  python cli.py input.csv --output results.csv
-  
-  # High-performance processing
-  python cli.py large_dataset.csv --output results.csv --concurrent 200 --batch-size 2000
-  
-  # Debug mode with detailed logging
-  python cli.py input.csv --output results.csv --verbose --debug --log-file debug.log
-  
-  # Include inactive and error websites in results
-  python cli.py input.csv --output results.csv --include-inactive --include-errors
-  
-  # Process specific column from Excel file
-  python cli.py companies.xlsx --output active_companies.csv --url-column "Website URL"
-  
-  # Resume interrupted processing
-  python cli.py input.csv --output results.csv --resume
-        '''
+  website-status-checker websites.csv -o results.csv
+  wsc companies.xlsx -o results.xlsx --url-column "Website URL"
+  wsc urls.txt -o results.json --concurrent 200 --timeout 15
+  wsc websites.csv -o active.csv --active-only
+  wsc websites.csv -o results.csv --resume     # continue an interrupted run
+""",
     )
-    
-    # Input/Output arguments
-    parser.add_argument(
-        'input_file',
-        type=str,
-        help='Input file path (CSV, Excel, or text file with URLs)'
-    )
-    
-    parser.add_argument(
-        '--output', '-o',
-        type=str,
-        default='website_status_results.csv',
-        help='Output file path (default: website_status_results.csv)'
-    )
-    
-    parser.add_argument(
-        '--url-column',
-        type=str,
-        default='url',
-        help='Column name containing URLs (default: url)'
-    )
-    
-    parser.add_argument(
-        '--report',
-        type=str,
-        help='Generate processing report to specified file'
-    )
-    
-    # Processing configuration
-    parser.add_argument(
-        '--batch-size',
-        type=int,
-        default=1000,
-        help='Number of URLs per batch (default: 1000)'
-    )
-    
-    parser.add_argument(
-        '--concurrent',
-        type=int,
-        default=100,
-        help='Maximum concurrent requests (default: 100)'
-    )
-    
-    parser.add_argument(
-        '--timeout',
-        type=int,
-        default=10,
-        help='Request timeout in seconds (default: 10)'
-    )
-    
-    parser.add_argument(
-        '--retry-count',
-        type=int,
-        default=2,
-        help='Number of retry attempts (default: 2)'
-    )
-    
-    parser.add_argument(
-        '--save-interval',
-        type=int,
-        default=10,
-        help='Save results every N batches (default: 10)'
-    )
-    
-    # Output filtering
-    parser.add_argument(
-        '--include-inactive',
-        action='store_true',
-        help='Include inactive websites in results'
-    )
-    
-    parser.add_argument(
-        '--include-errors',
-        action='store_true',
-        help='Include error websites in results'
-    )
-    
-    parser.add_argument(
-        '--active-only',
-        action='store_true',
-        help='Only output active websites (overrides other include options)'
-    )
-    
-    # Performance options
-    parser.add_argument(
-        '--memory-efficient',
-        action='store_true',
-        help='Enable memory-efficient processing for large files'
-    )
-    
-    parser.add_argument(
-        '--resume',
-        action='store_true',
-        help='Resume interrupted processing'
-    )
-    
-    # Output format
-    parser.add_argument(
-        '--format',
-        choices=['csv', 'json', 'xlsx'],
-        default='csv',
-        help='Output format (default: csv)'
-    )
-    
-    # Logging options
-    parser.add_argument(
-        '--verbose', '-v',
-        action='store_true',
-        help='Enable verbose logging'
-    )
-    
-    parser.add_argument(
-        '--debug',
-        action='store_true',
-        help='Enable debug logging'
-    )
-    
-    parser.add_argument(
-        '--log-file',
-        type=str,
-        help='Save logs to file'
-    )
+    parser.add_argument("input_file", help="Input file (.csv, .xlsx, .xls or .txt with one URL per line)")
+    parser.add_argument("--output", "-o", default="website_status_results.csv",
+                        help="Output file: .csv, .json or .xlsx (default: website_status_results.csv)")
+    parser.add_argument("--url-column", default="url",
+                        help="Column holding the URLs; matched case-insensitively (default: url)")
+    parser.add_argument("--report", help="Also write a JSON summary report to this file")
 
-    parser.add_argument(
-        '--json-logs',
-        action='store_true',
-        help='Output logs in JSON format (useful for log aggregation)'
-    )
+    tuning = parser.add_argument_group("performance")
+    tuning.add_argument("--batch-size", type=int, default=batch_defaults.batch_size,
+                        help=f"URLs per batch; progress is saved after each batch (default: {batch_defaults.batch_size})")
+    tuning.add_argument("--concurrent", type=int, default=checker_defaults.max_concurrent,
+                        help=f"Maximum simultaneous requests (default: {checker_defaults.max_concurrent})")
+    tuning.add_argument("--per-host", type=int, default=10,
+                        help="Maximum simultaneous requests to one host (default: 10)")
+    tuning.add_argument("--timeout", type=float, default=checker_defaults.timeout,
+                        help=f"Seconds per attempt, including redirects (default: {checker_defaults.timeout})")
+    tuning.add_argument("--retry-count", type=int, default=checker_defaults.retry_count,
+                        help=f"Retries after timeouts, connection errors and 429/503 (default: {checker_defaults.retry_count})")
 
-    parser.add_argument(
-        '--quiet', '-q',
-        action='store_true',
-        help='Suppress all output except errors'
-    )
+    output = parser.add_argument_group("output")
+    output.add_argument("--active-only", action="store_true", help="Only write rows whose status is active")
+    output.add_argument("--format", choices=["csv", "json", "xlsx"],
+                        help="Output format when the output file has no extension")
+    output.add_argument("--resume", action="store_true",
+                        help="Continue an interrupted run from <output>.progress.json")
 
-    # Security options
-    parser.add_argument(
-        '--disable-ssl-verify',
-        action='store_true',
-        help='Disable SSL certificate verification (SECURITY RISK - use only for testing)'
-    )
+    logs = parser.add_argument_group("logging")
+    logs.add_argument("--verbose", "-v", action="store_true", help="Log progress and settings")
+    logs.add_argument("--debug", action="store_true", help="Log debugging details")
+    logs.add_argument("--log-file", help="Also write logs to this file")
+    logs.add_argument("--json-logs", action="store_true", help="Write logs as JSON lines")
+    logs.add_argument("--quiet", "-q", action="store_true", help="Print nothing except errors")
 
+    security = parser.add_argument_group("security")
+    security.add_argument("--disable-ssl-verify", action="store_true",
+                          default=not checker_defaults.verify_ssl,
+                          help="Do not verify TLS certificates (insecure; for testing only)")
+
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
+    # Accepted for backward compatibility with 1.0; they no longer change anything.
+    for flag in ("--include-inactive", "--include-errors", "--memory-efficient"):
+        parser.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--save-interval", type=int, help=argparse.SUPPRESS)
     return parser
 
 
-def validate_arguments(args) -> None:
-    """Validate command line arguments."""
-    
-    # Check input file exists
+def validate_arguments(args: argparse.Namespace) -> None:
+    """Check arguments and resolve the output format. Raises ValueError/FileNotFoundError."""
     input_path = Path(args.input_file)
     if not input_path.exists():
         raise FileNotFoundError(f"Input file not found: {args.input_file}")
-    
-    # Check input file format
-    supported_extensions = {'.csv', '.xlsx', '.xls', '.txt'}
-    if input_path.suffix.lower() not in supported_extensions:
-        raise ValueError(f"Unsupported input format. Supported: {', '.join(supported_extensions)}")
-    
-    # Validate numeric arguments
+    if input_path.suffix.lower() not in SUPPORTED_INPUT_FORMATS:
+        raise ValueError(
+            f"Unsupported input format '{input_path.suffix}'. Supported: {', '.join(SUPPORTED_INPUT_FORMATS)}"
+        )
     if args.batch_size < 1:
         raise ValueError("Batch size must be at least 1")
-    
     if args.concurrent < 1:
         raise ValueError("Concurrent requests must be at least 1")
-    
-    if args.timeout < 1:
-        raise ValueError("Timeout must be at least 1 second")
-    
+    if args.per_host < 1:
+        raise ValueError("--per-host must be at least 1")
+    if args.timeout <= 0:
+        raise ValueError("Timeout must be greater than 0")
     if args.retry_count < 0:
         raise ValueError("Retry count cannot be negative")
-    
-    # Validate output format matches output file extension if specified
+
     output_path = Path(args.output)
-    if output_path.suffix.lower():
-        format_map = {'.csv': 'csv', '.json': 'json', '.xlsx': 'xlsx', '.xls': 'xlsx'}
-        inferred_format = format_map.get(output_path.suffix.lower())
-        if inferred_format and inferred_format != args.format:
-            print(f"Warning: Output format '{args.format}' doesn't match file extension. Using '{inferred_format}'")
-            args.format = inferred_format
+    suffix = output_path.suffix.lower()
+    if not suffix:
+        output_path = output_path.with_suffix("." + (args.format or "csv"))
+    elif suffix not in SUPPORTED_OUTPUT_FORMATS:
+        raise ValueError(
+            f"Unsupported output format '{suffix}'. Use one of: {', '.join(SUPPORTED_OUTPUT_FORMATS)}"
+        )
+    elif args.format and "." + args.format != suffix:
+        print(f"Warning: --format {args.format} ignored; writing {suffix[1:]} because of the file extension",
+              file=sys.stderr)
+    args.output = str(output_path)
+    args.format = output_path.suffix[1:]
+    if output_path.resolve() == input_path.resolve():
+        raise ValueError("The output file must be different from the input file")
 
 
-def print_banner():
-    """Print application banner."""
-    banner = """
-╔══════════════════════════════════════════════════════════════╗
-║                    Website Status Checker                    ║
-║              High-Performance URL Status Validation         ║
-║                        Version 1.0.0                        ║
-╚══════════════════════════════════════════════════════════════╝
-    """
-    print(banner)
+def print_banner() -> None:
+    print(f"Website Status Checker {__version__}")
 
 
-async def main():
-    """Main CLI entry point."""
+class _ProgressLine:
+    """Single-line progress display on stderr (only when it is a terminal)."""
 
-    # Parse arguments
-    parser = create_argument_parser()
-    args = parser.parse_args()
+    def __init__(self, enabled: bool):
+        self.enabled = enabled
+        self.shown = False
+
+    def __call__(self, stats: ProcessingStats, results: list) -> None:
+        if not self.enabled:
+            return
+        total = f"/{stats.total_input_urls:,}" if stats.total_input_urls else ""
+        line = (
+            f"\rChecked {stats.processed:,}{total} ({stats.completion_percentage:.1f}%) | "
+            f"active {stats.active_websites:,} | {stats.processing_rate:.1f} URLs/s | "
+            f"ETA {stats.estimated_completion or '--'}   "
+        )
+        sys.stderr.write(line)
+        sys.stderr.flush()
+        self.shown = True
+
+    def finish(self) -> None:
+        if self.shown:
+            sys.stderr.write("\n")
+            sys.stderr.flush()
+
+
+async def main(argv: Optional[List[str]] = None) -> int:
+    """Run the CLI and return an exit code."""
+    try:
+        parser = create_argument_parser()
+    except ValueError as exc:
+        print(f"Error: invalid default in environment variables: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    args = parser.parse_args(argv)
 
     try:
-        # Load application configuration
-        app_config = get_app_config()
-
-        # Validate arguments
         validate_arguments(args)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
 
-        # Setup logging
-        if not args.quiet:
-            setup_logging(
-                verbose=args.verbose,
-                debug=args.debug,
-                log_file=args.log_file,
-                json_format=args.json_logs
-            )
-            if not args.json_logs:  # Only print banner in text mode
-                print_banner()
+    if not args.quiet:
+        setup_logging(verbose=args.verbose, debug=args.debug, log_file=args.log_file, json_format=args.json_logs)
+        if not args.json_logs:
+            print_banner()
+    else:
+        setup_logging(log_file=args.log_file, json_format=args.json_logs)
+    logger = get_logger(__name__)
 
-        logger = get_logger(__name__)
+    if args.disable_ssl_verify:
+        logger.warning("SSL certificate verification is disabled; results can be spoofed.")
 
-        # Validate environment for production
-        if app_config.is_production:
-            is_valid, issues = validate_environment(env="production")
-            if not is_valid:
-                logger.error("Production environment validation failed:")
-                for issue in issues:
-                    logger.error(f"  - {issue}")
-                if any("CRITICAL" in issue for issue in issues):
-                    logger.error("Critical issues detected. Exiting.")
-                    return 1
+    config = BatchConfig(
+        batch_size=args.batch_size,
+        max_concurrent=args.concurrent,
+        limit_per_host=args.per_host,
+        timeout=args.timeout,
+        retry_count=args.retry_count,
+        resume_on_failure=args.resume,
+        output_format=args.format,
+        include_inactive=not args.active_only,
+        include_errors=not args.active_only,
+        verify_ssl=not args.disable_ssl_verify,
+    )
+    logger.info(
+        f"Input: {args.input_file} | Output: {args.output} | column: {args.url_column} | "
+        f"batch size {config.batch_size} | concurrency {config.max_concurrent} (per host {config.limit_per_host}) | "
+        f"timeout {config.timeout:g}s | retries {config.retry_count} | verify TLS {config.verify_ssl}"
+    )
 
-        # Log environment info in debug mode
-        if args.debug:
-            logger.debug("Environment configuration:")
-            for key, value in get_env_info().items():
-                logger.debug(f"  {key}: {value}")
-
-        # Validate production config
-        if app_config.is_production:
-            config_issues = app_config.validate_production_config()
-            if config_issues:
-                logger.warning("Production configuration warnings:")
-                for issue in config_issues:
-                    logger.warning(f"  - {issue}")
-        
-        # Warn if SSL verification is disabled
-        if args.disable_ssl_verify:
-            logger.warning("⚠️  SSL VERIFICATION DISABLED - This is a security risk!")
-
-        # Create batch configuration
-        config = BatchConfig(
-            batch_size=args.batch_size,
-            max_concurrent=args.concurrent,
-            timeout=args.timeout,
-            retry_count=args.retry_count,
-            save_interval=args.save_interval,
-            resume_on_failure=args.resume,
-            output_format=args.format,
-            include_inactive=args.include_inactive and not args.active_only,
-            include_errors=args.include_errors and not args.active_only,
-            memory_efficient=args.memory_efficient,
-            verify_ssl=not args.disable_ssl_verify
-        )
-        
-        # Display configuration
-        if not args.quiet:
-            logger.info("Processing Configuration:")
-            logger.info(f"  Environment: {app_config.env}")
-            logger.info(f"  Input file: {args.input_file}")
-            logger.info(f"  Output file: {args.output}")
-            logger.info(f"  URL column: {args.url_column}")
-            logger.info(f"  Batch size: {config.batch_size}")
-            logger.info(f"  Concurrent requests: {config.max_concurrent}")
-            logger.info(f"  Timeout: {config.timeout}s")
-            logger.info(f"  Retry count: {config.retry_count}")
-            logger.info(f"  SSL verification: {config.verify_ssl}")
-            logger.info(f"  Output format: {config.output_format}")
-            logger.info(f"  Include inactive: {config.include_inactive}")
-            logger.info(f"  Include errors: {config.include_errors}")
-            logger.info("")
-        
-        # Create batch processor
-        processor = BatchProcessor(config)
-        
-        # Process file
-        start_time = time.time()
+    progress = _ProgressLine(enabled=not args.quiet and sys.stderr.isatty())
+    processor = BatchProcessor(config, progress_callback=progress)
+    output_path = Path(args.output)
+    started = time.time()
+    try:
         stats = await processor.process_file(
             input_file=Path(args.input_file),
-            output_file=Path(args.output),
-            url_column=args.url_column
+            output_file=output_path,
+            url_column=args.url_column,
+            resume=args.resume,
         )
-        
-        processing_time = time.time() - start_time
-        
-        # Print final results
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        progress.finish()
+        _print_interrupted(output_path)
+        return EXIT_INTERRUPTED
+    except (FileNotFoundError, InputFileError, ValueError) as exc:
+        progress.finish()
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except OSError as exc:
+        progress.finish()
+        print(f"Error: {exc}", file=sys.stderr)
+        if progress_path_for(output_path).exists():
+            print("Progress was saved. Re-run with --resume to continue.", file=sys.stderr)
+        return EXIT_ERROR
+    progress.finish()
+
+    if not args.quiet:
+        elapsed = time.time() - started
+        resumed = f" ({stats.resumed_rows:,} from the previous run)" if stats.resumed_rows else ""
+        print(f"Rows checked:      {stats.processed:,}{resumed}")
+        print(f"Active:            {stats.active_websites:,} ({stats.success_rate:.1f}%)")
+        print(f"Inactive:          {stats.inactive_websites:,}")
+        print(f"Error/timeout/invalid: {stats.error_websites:,}")
+        print(f"Time:              {elapsed:.1f}s ({stats.processing_rate:.1f} URLs/s)")
+        print(f"Results:           {output_path}")
+
+    if args.report:
+        processor.generate_report(Path(args.report))
         if not args.quiet:
-            print("\n" + "="*80)
-            print("PROCESSING COMPLETE!")
-            print("="*80)
-            print(f"Total URLs processed: {stats.total_input_urls:,}")
-            print(f"Active websites found: {stats.active_websites:,} ({stats.success_rate:.2f}%)")
-            print(f"Inactive websites: {stats.inactive_websites:,}")
-            print(f"Error websites: {stats.error_websites:,}")
-            print(f"Processing time: {processing_time/60:.2f} minutes")
-            print(f"Average rate: {stats.processing_rate:.2f} URLs/second")
-            print(f"Results saved to: {args.output}")
-        
-        # Generate report if requested
-        if args.report:
-            report = processor.generate_report(Path(args.report))
-            if not args.quiet:
-                print(f"Report saved to: {args.report}")
-        
-        return 0
-        
-    except KeyboardInterrupt:
-        print("\nProcessing interrupted by user")
-        return 1
-    except FileNotFoundError as e:
-        print(f"Error: {e}")
-        return 1
-    except ValueError as e:
-        print(f"Error: {e}")
-        return 1
-    except Exception as e:
-        if args.debug if 'args' in locals() else False:
-            import traceback
-            traceback.print_exc()
-        print(f"Fatal error: {e}")
-        return 1
+            print(f"Report:            {args.report}")
+    return EXIT_OK
 
 
-def cli_entry_point():
-    """Entry point for console script."""
+def _print_interrupted(output_path: Path) -> None:
+    print("\nInterrupted.", file=sys.stderr)
+    if progress_path_for(output_path).exists():
+        print("Progress was saved. Re-run the same command with --resume to continue.", file=sys.stderr)
+
+
+def cli_entry_point() -> None:
+    """Console-script entry point."""
     try:
         exit_code = asyncio.run(main())
-        sys.exit(exit_code)
     except KeyboardInterrupt:
-        print("\nInterrupted by user")
-        sys.exit(1)
+        print("\nInterrupted. Re-run the same command with --resume to continue.", file=sys.stderr)
+        exit_code = EXIT_INTERRUPTED
+    sys.exit(exit_code)
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover
     cli_entry_point()
