@@ -10,12 +10,12 @@ import pandas as pd
 from pathlib import Path
 from unittest.mock import Mock, patch, AsyncMock
 
-from src.core.batch import (
+from website_status_checker.core.batch import (
     BatchProcessor,
     BatchConfig,
     ProcessingStats
 )
-from src.core.checker import CheckResult, StatusResult
+from website_status_checker.core.checker import CheckResult, StatusResult
 
 
 @pytest.mark.unit

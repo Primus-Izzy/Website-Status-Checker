@@ -10,14 +10,11 @@ import sys
 import os
 from pathlib import Path
 
-# Add src directory to path for testing
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
 try:
     from website_status_checker import (
         WebsiteStatusChecker, StatusResult, ErrorCategory, CheckResult
     )
-    from batch_processor import BatchProcessor, BatchConfig, ProcessingStats
+    from website_status_checker import BatchProcessor, BatchConfig, ProcessingStats
     IMPORTS_AVAILABLE = True
 except ImportError as e:
     IMPORTS_AVAILABLE = False

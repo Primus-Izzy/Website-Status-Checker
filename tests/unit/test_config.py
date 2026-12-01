@@ -8,7 +8,7 @@ import pytest
 import os
 from unittest.mock import patch
 
-from src.config import (
+from website_status_checker.config import (
     CheckerConfig,
     BatchConfig,
     LoggingConfig,

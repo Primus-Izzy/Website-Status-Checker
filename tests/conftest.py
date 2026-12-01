@@ -13,13 +13,9 @@ from typing import AsyncGenerator, Generator
 import tempfile
 import shutil
 
-# Add src directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from src.core.checker import WebsiteStatusChecker, CheckResult, StatusResult
-from src.core.batch import BatchProcessor, BatchConfig
-from src.config import AppConfig, CheckerConfig
+from website_status_checker.core.checker import WebsiteStatusChecker, CheckResult, StatusResult
+from website_status_checker.core.batch import BatchProcessor, BatchConfig
+from website_status_checker.config import AppConfig, CheckerConfig
 import pandas as pd
 
 
@@ -281,7 +277,7 @@ def mock_check_result() -> CheckResult:
 @pytest.fixture
 def mock_error_result() -> CheckResult:
     """Create a mock error CheckResult for testing."""
-    from src.core.checker import ErrorCategory
+    from website_status_checker.core.checker import ErrorCategory
 
     return CheckResult(
         url="https://nonexistent.example",
@@ -342,7 +338,7 @@ def production_env(clean_env):
 def test_client():
     """Create a test client for FastAPI application."""
     from fastapi.testclient import TestClient
-    from gui.main import app
+    from website_status_checker.web.main import app
 
     return TestClient(app)
 

@@ -10,8 +10,8 @@ import ssl
 import aiohttp
 from unittest.mock import patch, Mock
 
-from src.core.checker import WebsiteStatusChecker
-from src.config import CheckerConfig
+from website_status_checker.core.checker import WebsiteStatusChecker
+from website_status_checker.config import CheckerConfig
 
 
 @pytest.mark.security
@@ -114,7 +114,7 @@ class TestProductionSSLRequirements:
         import os
         os.environ["SSL_VERIFY_DEFAULT"] = "false"
 
-        from src.config import AppConfig
+        from website_status_checker.config import AppConfig
         config = AppConfig()
 
         issues = config.validate_production_config()
@@ -127,7 +127,7 @@ class TestProductionSSLRequirements:
         import os
         os.environ["SSL_VERIFY_DEFAULT"] = "false"
 
-        from src.config import AppConfig
+        from website_status_checker.config import AppConfig
         config = AppConfig()
 
         issues = config.validate_production_config()
@@ -142,7 +142,7 @@ class TestSSLConfigurationPersistence:
 
     def test_batch_config_propagates_ssl_setting(self):
         """Test batch config properly propagates SSL setting."""
-        from src.core.batch import BatchConfig, BatchProcessor
+        from website_status_checker.core.batch import BatchConfig, BatchProcessor
 
         # With SSL verification
         config_secure = BatchConfig(verify_ssl=True)
@@ -158,7 +158,7 @@ class TestSSLConfigurationPersistence:
 
     def test_cli_flag_propagates_ssl_setting(self):
         """Test CLI --disable-ssl-verify flag is properly handled."""
-        from src.core.batch import BatchConfig
+        from website_status_checker.core.batch import BatchConfig
 
         # Simulate CLI with SSL verification disabled
         config = BatchConfig(verify_ssl=False)
@@ -185,7 +185,7 @@ class TestSSLBypassPrevention:
 
         os.environ["SSL_VERIFY_DEFAULT"] = "false"
 
-        from src.config import CheckerConfig
+        from website_status_checker.config import CheckerConfig
         config = CheckerConfig()
 
         # Should propagate to checker

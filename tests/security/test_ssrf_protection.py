@@ -6,8 +6,8 @@ in the URL checker to prevent attacks on internal networks.
 """
 
 import pytest
-from src.core.checker import WebsiteStatusChecker
-from src.config import CheckerConfig
+from website_status_checker.core.checker import WebsiteStatusChecker
+from website_status_checker.config import CheckerConfig
 
 
 class TestSSRFProtection:

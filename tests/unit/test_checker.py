@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch, AsyncMock
 import aiohttp
 import ssl
 
-from src.core.checker import (
+from website_status_checker.core.checker import (
     WebsiteStatusChecker,
     CheckResult,
     StatusResult,

@@ -16,10 +16,9 @@ import logging
 # Import the website status checker modules
 import sys
 import os
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from src.core.checker import WebsiteStatusChecker, StatusResult, ErrorCategory
-from src.core.batch import BatchProcessor, BatchConfig
+from website_status_checker.core.checker import WebsiteStatusChecker, StatusResult, ErrorCategory
+from website_status_checker.core.batch import BatchProcessor, BatchConfig
 
 
 async def basic_single_url_check():

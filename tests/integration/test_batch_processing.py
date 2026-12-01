@@ -11,7 +11,7 @@ import pandas as pd
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.core.batch import BatchProcessor, BatchConfig
+from website_status_checker.core.batch import BatchProcessor, BatchConfig
 
 
 @pytest.fixture

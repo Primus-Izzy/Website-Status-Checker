@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from io import BytesIO
 
-from gui.config import get_settings
+from website_status_checker.web.config import get_settings
 
 
 @pytest.mark.security
