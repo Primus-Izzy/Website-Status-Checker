@@ -6,8 +6,9 @@ in the URL checker to prevent attacks on internal networks.
 """
 
 import pytest
-from website_status_checker.core.checker import WebsiteStatusChecker
-from website_status_checker.config import CheckerConfig
+
+from website_status_checker.core.checker import ErrorCategory, StatusResult, WebsiteStatusChecker
+from tests.support.fixture_server import fixture_resolver
 
 
 class TestSSRFProtection:
@@ -15,8 +16,7 @@ class TestSSRFProtection:
 
     def setup_method(self):
         """Setup test fixtures."""
-        config = CheckerConfig(max_concurrent=10, timeout=5)
-        self.checker = WebsiteStatusChecker(config)
+        self.checker = WebsiteStatusChecker(max_concurrent=10, timeout=5)
 
     def test_blocks_localhost_urls(self):
         """Should block localhost URLs."""
@@ -120,8 +120,7 @@ class TestSSRFEdgeCases:
 
     def setup_method(self):
         """Setup test fixtures."""
-        config = CheckerConfig(max_concurrent=10, timeout=5)
-        self.checker = WebsiteStatusChecker(config)
+        self.checker = WebsiteStatusChecker(max_concurrent=10, timeout=5)
 
     def test_blocks_localhost_variations(self):
         """Should block various localhost variations."""
@@ -158,8 +157,7 @@ class TestSSRFCloudMetadata:
 
     def setup_method(self):
         """Setup test fixtures."""
-        config = CheckerConfig(max_concurrent=10, timeout=5)
-        self.checker = WebsiteStatusChecker(config)
+        self.checker = WebsiteStatusChecker(max_concurrent=10, timeout=5)
 
     def test_blocks_aws_metadata_endpoint(self):
         """Should block AWS EC2 metadata endpoint."""
@@ -182,5 +180,47 @@ class TestSSRFCloudMetadata:
         assert result is None, "Should block Azure metadata endpoint"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+@pytest.mark.security
+class TestSSRFDuringRequests:
+    """The policy also applies to DNS results and redirect targets."""
+
+    async def test_hostname_resolving_to_private_address_is_blocked(self, fixture_server, allow_loopback):
+        checker = WebsiteStatusChecker(timeout=5, retry_count=0, resolver=fixture_resolver())
+        try:
+            result = await checker.check_website(fixture_server.url("/ok", host="internal.example.net"))
+        finally:
+            await checker.close()
+        assert result.status_result is StatusResult.ERROR
+        assert result.error_category is ErrorCategory.BLOCKED_ERROR
+        assert "10.0.0.5" in result.error_message
+
+    async def test_redirect_to_private_address_is_blocked(self, fixture_server, allow_loopback):
+        checker = WebsiteStatusChecker(timeout=5, retry_count=0)
+        url = fixture_server.url("/redirect-to?target=http://169.254.169.254/latest/meta-data/")
+        try:
+            result = await checker.check_website(url)
+        finally:
+            await checker.close()
+        assert result.status_result is StatusResult.ERROR
+        assert result.error_category is ErrorCategory.BLOCKED_ERROR
+
+    async def test_redirect_to_localhost_name_is_blocked(self, fixture_server, allow_loopback):
+        checker = WebsiteStatusChecker(timeout=5, retry_count=0)
+        url = fixture_server.url(f"/redirect-to?target=http://localhost:{fixture_server.port}/ok")
+        try:
+            result = await checker.check_website(url)
+        finally:
+            await checker.close()
+        assert result.error_category is ErrorCategory.BLOCKED_ERROR
+
+    async def test_loopback_is_blocked_without_the_test_seam(self, fixture_server):
+        checker = WebsiteStatusChecker(timeout=5, retry_count=0, resolver=fixture_resolver())
+        try:
+            literal = await checker.check_website(fixture_server.url("/ok"))
+            named = await checker.check_website(fixture_server.url("/ok", host="ok.example.net"))
+        finally:
+            await checker.close()
+        assert literal.status_result is StatusResult.INVALID_URL
+        assert literal.error_category is ErrorCategory.BLOCKED_ERROR
+        assert named.error_category is ErrorCategory.BLOCKED_ERROR
+        assert fixture_server.total_requests == 0

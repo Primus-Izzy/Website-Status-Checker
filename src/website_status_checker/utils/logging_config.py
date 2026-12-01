@@ -11,7 +11,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Optional, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 import traceback
 
 
@@ -33,7 +33,7 @@ class JSONFormatter(logging.Formatter):
             JSON-formatted log string
         """
         log_data = {
-            "timestamp": datetime.utcfromtimestamp(record.created).isoformat() + "Z",
+            "timestamp": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -75,37 +75,7 @@ class JSONFormatter(logging.Formatter):
             ]:
                 log_data[key] = value
 
-        return json.dumps(log_data)
-
-
-class CorrelationFilter(logging.Filter):
-    """
-    Add correlation ID to log records for request tracking.
-    """
-
-    def __init__(self, correlation_id: Optional[str] = None):
-        """
-        Initialize correlation filter.
-
-        Args:
-            correlation_id: Correlation ID to add to all logs
-        """
-        super().__init__()
-        self.correlation_id = correlation_id
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        """
-        Add correlation ID to record.
-
-        Args:
-            record: Log record
-
-        Returns:
-            Always True (don't filter out)
-        """
-        if not hasattr(record, "correlation_id") and self.correlation_id:
-            record.correlation_id = self.correlation_id
-        return True
+        return json.dumps(log_data, default=str)
 
 
 def setup_logging(
@@ -171,37 +141,33 @@ def setup_logging(
     logging.getLogger('urllib3').setLevel(logging.WARNING)
 
 
+class _ContextAdapter(logging.LoggerAdapter):
+    """LoggerAdapter that merges its context with per-call ``extra`` values."""
+
+    def process(self, msg, kwargs):
+        kwargs["extra"] = {**self.extra, **(kwargs.get("extra") or {})}
+        return msg, kwargs
+
+
 def get_logger(
     name: str,
     correlation_id: Optional[str] = None,
     extra: Optional[Dict[str, Any]] = None
 ) -> logging.LoggerAdapter:
     """
-    Get a logger with optional correlation ID and extra context.
+    Get a logger that adds a correlation ID and other context to every record.
 
-    Args:
-        name: Logger name
-        correlation_id: Optional correlation ID for request tracking
-        extra: Optional extra context to include in all logs
-
-    Returns:
-        LoggerAdapter with context
+    The context lives on the returned adapter, not on the shared logger, so
+    calling this repeatedly does not accumulate filters.
 
     Example:
         >>> logger = get_logger(__name__, correlation_id="abc-123")
         >>> logger.info("Processing request")
     """
-    logger = logging.getLogger(name)
-
-    # Add correlation filter if provided
+    context: Dict[str, Any] = dict(extra or {})
     if correlation_id:
-        logger.addFilter(CorrelationFilter(correlation_id))
-
-    # Wrap in LoggerAdapter if extra context provided
-    if extra:
-        return logging.LoggerAdapter(logger, extra)
-
-    return logging.LoggerAdapter(logger, {})
+        context["correlation_id"] = correlation_id
+    return _ContextAdapter(logging.getLogger(name), context)
 
 
 def log_exception(
@@ -250,44 +216,3 @@ def log_performance(
         f"{operation} completed in {duration_ms:.2f}ms",
         extra=log_data
     )
-
-
-class LogContext:
-    """
-    Context manager for adding temporary log context.
-
-    Example:
-        >>> with LogContext(logger, correlation_id="abc-123"):
-        ...     logger.info("This will include correlation_id")
-    """
-
-    def __init__(
-        self,
-        logger: logging.Logger,
-        **context
-    ):
-        """
-        Initialize log context.
-
-        Args:
-            logger: Logger instance
-            **context: Context key-value pairs
-        """
-        self.logger = logger
-        self.context = context
-        self.filters = []
-
-    def __enter__(self):
-        """Add context filters."""
-        for key, value in self.context.items():
-            filter_obj = type(f'{key}Filter', (logging.Filter,), {
-                'filter': lambda self, record: setattr(record, key, value) or True
-            })()
-            self.filters.append(filter_obj)
-            self.logger.addFilter(filter_obj)
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        """Remove context filters."""
-        for filter_obj in self.filters:
-            self.logger.removeFilter(filter_obj)

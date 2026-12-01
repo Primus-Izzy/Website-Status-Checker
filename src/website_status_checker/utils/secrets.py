@@ -11,6 +11,8 @@ import string
 import logging
 from typing import List, Optional, Dict, Any
 
+from ..core.safety import validate_url_safety  # noqa: F401  (kept for backward compatibility)
+
 logger = logging.getLogger(__name__)
 
 
@@ -234,55 +236,6 @@ def sanitize_for_logging(value: str, is_secret: bool = False) -> str:
         return f"{value[:3]}...{value[-3:]}"
 
     return value
-
-
-def validate_url_safety(url: str) -> tuple[bool, Optional[str]]:
-    """
-    Validate URL for safety (check for SSRF, etc.).
-
-    Args:
-        url: URL to validate
-
-    Returns:
-        Tuple of (is_safe, warning_message)
-
-    Example:
-        >>> validate_url_safety("https://example.com")
-        (True, None)
-        >>> validate_url_safety("http://localhost")
-        (False, 'URL points to localhost (potential SSRF)')
-    """
-    from urllib.parse import urlparse
-
-    try:
-        parsed = urlparse(url)
-
-        # Check for localhost/internal IPs
-        dangerous_hosts = [
-            "localhost",
-            "127.0.0.1",
-            "0.0.0.0",
-            "::1",
-            "169.254.",  # Link-local
-            "10.",       # Private IP
-            "172.16.",   # Private IP
-            "192.168.",  # Private IP
-        ]
-
-        hostname = parsed.hostname or parsed.netloc.lower()
-
-        for dangerous in dangerous_hosts:
-            if dangerous in hostname:
-                return False, f"URL points to {dangerous} (potential SSRF)"
-
-        # Check for file:// protocol
-        if parsed.scheme == "file":
-            return False, "file:// URLs are not allowed"
-
-        return True, None
-
-    except Exception as e:
-        return False, f"Invalid URL: {str(e)}"
 
 
 if __name__ == "__main__":

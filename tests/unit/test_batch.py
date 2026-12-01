@@ -1,357 +1,340 @@
-"""
-Unit Tests for Batch Processor
+"""Unit tests for BatchProcessor (network calls are faked at WebsiteStatusChecker._fetch)."""
 
-Tests for batch processing functionality including file reading, result saving,
-and statistics tracking.
-"""
-
-import pytest
-import pandas as pd
+import json
+import logging
 from pathlib import Path
-from unittest.mock import Mock, patch, AsyncMock
+from unittest.mock import patch
+
+import pandas as pd
+import pytest
 
 from website_status_checker.core.batch import (
-    BatchProcessor,
+    RESULT_COLUMNS,
     BatchConfig,
-    ProcessingStats
+    BatchProcessor,
+    InputFileError,
+    ProcessingStats,
+    partial_path_for,
+    progress_path_for,
+    read_results_csv,
 )
-from website_status_checker.core.checker import CheckResult, StatusResult
+from website_status_checker.core.checker import StatusResult, _Response
+
+
+async def fake_fetch(url: str) -> _Response:
+    """'down' URLs answer 404, everything else 200."""
+    return _Response(status=404 if "down" in url else 200, reason="", url=url, retry_after=None)
+
+
+def write_csv(path: Path, urls, column: str = "url") -> Path:
+    pd.DataFrame({column: urls}).to_csv(path, index=False)
+    return path
 
 
 @pytest.mark.unit
 class TestBatchConfig:
-    """Test BatchConfig functionality."""
-
-    def test_default_values(self):
-        """Test default batch configuration values."""
+    def test_defaults_write_every_row(self):
         config = BatchConfig()
-
-        assert config.batch_size == 1000
-        assert config.max_concurrent == 100
-        assert config.timeout == 10
-        assert config.retry_count == 2
+        assert (config.batch_size, config.max_concurrent, config.timeout, config.retry_count) == (1000, 100, 10, 2)
         assert config.verify_ssl is True
+        assert config.include_inactive is True and config.include_errors is True
+        assert config.allow_private_networks is False
 
-    def test_custom_values(self):
-        """Test custom batch configuration."""
-        config = BatchConfig(
-            batch_size=500,
-            max_concurrent=50,
-            timeout=15,
-            verify_ssl=False
-        )
-
-        assert config.batch_size == 500
-        assert config.max_concurrent == 50
-        assert config.timeout == 15
-        assert config.verify_ssl is False
+    @pytest.mark.parametrize("kwargs", [{"batch_size": 0}, {"max_concurrent": 0}, {"timeout": 0}, {"retry_count": -1}])
+    def test_validation(self, kwargs):
+        with pytest.raises(ValueError):
+            BatchConfig(**kwargs)
 
 
 @pytest.mark.unit
 class TestProcessingStats:
-    """Test ProcessingStats functionality."""
-
-    def test_stats_initialization(self):
-        """Test stats initialization."""
+    def test_initial(self):
         stats = ProcessingStats()
+        assert (stats.total_input_urls, stats.batches_processed, stats.processed) == (0, 0, 0)
+        assert stats.completion_percentage == 0.0 and stats.success_rate == 0.0
 
-        assert stats.total_input_urls == 0
-        assert stats.batches_processed == 0
-        assert stats.active_websites == 0
+    def test_completion_by_rows_or_batches(self):
+        assert ProcessingStats(total_batches=10, batches_processed=5).completion_percentage == 50.0
+        assert ProcessingStats(total_input_urls=200, active_websites=50).completion_percentage == 25.0
 
-    def test_completion_percentage_calculation(self):
-        """Test completion percentage calculation."""
-        stats = ProcessingStats(
-            total_batches=10,
-            batches_processed=5
-        )
-
-        assert stats.completion_percentage == 50.0
-
-    def test_completion_percentage_zero_division(self):
-        """Test completion percentage with zero total."""
-        stats = ProcessingStats()
-
-        assert stats.completion_percentage == 0.0
-
-    def test_success_rate_calculation(self):
-        """Test success rate calculation."""
-        stats = ProcessingStats(
-            active_websites=75,
-            inactive_websites=20,
-            error_websites=5
-        )
-
-        assert stats.success_rate == 75.0
-
-    def test_success_rate_zero_division(self):
-        """Test success rate with no websites processed."""
-        stats = ProcessingStats()
-
-        assert stats.success_rate == 0.0
+    def test_success_rate(self):
+        assert ProcessingStats(active_websites=75, inactive_websites=20, error_websites=5).success_rate == 75.0
 
 
 @pytest.mark.unit
 class TestBatchProcessorInitialization:
-    """Test BatchProcessor initialization."""
-
-    def test_initialization(self):
-        """Test processor initialization."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
-
-        assert processor.config == config
-        assert processor.checker is not None
-        assert processor.stats is not None
-
     def test_checker_inherits_config(self):
-        """Test that checker inherits configuration."""
-        config = BatchConfig(
-            max_concurrent=50,
-            timeout=15,
-            verify_ssl=False
-        )
-        processor = BatchProcessor(config)
-
+        processor = BatchProcessor(BatchConfig(max_concurrent=50, timeout=15, verify_ssl=False, limit_per_host=3))
         assert processor.checker.max_concurrent == 50
         assert processor.checker.timeout == 15
         assert processor.checker.verify_ssl is False
+        assert processor.checker.limit_per_host == 3
+
+    def test_logger_filters_do_not_accumulate(self):
+        """Regression: every BatchProcessor added a filter to the shared module logger."""
+        logger = logging.getLogger("website_status_checker.core.batch")
+        before = len(logger.filters)
+        for _ in range(20):
+            BatchProcessor(BatchConfig())
+        assert len(logger.filters) == before
 
 
 @pytest.mark.unit
 class TestFileReading:
-    """Test file reading functionality."""
+    def test_read_csv_batches(self, temp_dir):
+        csv_file = write_csv(temp_dir / "in.csv", [f"https://site{i}.example.org" for i in range(25)])
+        batches = list(BatchProcessor(BatchConfig(batch_size=10)).read_input_file(csv_file))
+        assert [len(b) for b in batches] == [10, 10, 5]
 
-    def test_read_csv_file(self, sample_csv_file):
-        """Test reading CSV file."""
-        config = BatchConfig(batch_size=10)
-        processor = BatchProcessor(config)
+    def test_custom_and_case_insensitive_column(self, temp_dir):
+        csv_file = write_csv(temp_dir / "in.csv", ["https://a.example.org", "https://b.example.org"], column="Website")
+        processor = BatchProcessor(BatchConfig())
+        assert list(processor.read_input_file(csv_file, url_column="Website")) == [
+            ["https://a.example.org", "https://b.example.org"]
+        ]
+        assert len(list(processor.read_input_file(csv_file, url_column="website"))[0]) == 2
 
-        batches = list(processor.read_input_file(sample_csv_file))
+    def test_utf8_bom_header(self, temp_dir):
+        """Excel's 'CSV UTF-8' export starts with a BOM, which used to hide the 'url' column."""
+        csv_file = temp_dir / "bom.csv"
+        csv_file.write_bytes("﻿url\nhttps://a.example.org\n".encode("utf-8"))
+        assert list(BatchProcessor(BatchConfig()).read_input_file(csv_file)) == [["https://a.example.org"]]
 
-        assert len(batches) > 0
-        assert all(isinstance(batch, list) for batch in batches)
-        assert all(isinstance(url, str) for batch in batches for url in batch)
+    def test_missing_column_raises(self, temp_dir):
+        """Regression: a missing column was logged and the run 'completed' with zero URLs."""
+        csv_file = write_csv(temp_dir / "in.csv", ["x"], column="other")
+        with pytest.raises(InputFileError, match="Column 'url' not found"):
+            list(BatchProcessor(BatchConfig()).read_input_file(csv_file))
 
-    def test_read_csv_with_custom_column(self, temp_dir):
-        """Test reading CSV with custom column name."""
-        csv_file = temp_dir / "custom.csv"
-        df = pd.DataFrame({
-            "website": ["https://example1.com", "https://example2.com"]
-        })
-        df.to_csv(csv_file, index=False)
-
-        config = BatchConfig()
-        processor = BatchProcessor(config)
-
-        batches = list(processor.read_input_file(csv_file, url_column="website"))
-
-        assert len(batches) == 1
-        assert len(batches[0]) == 2
-
-    def test_read_csv_batching(self, temp_dir):
-        """Test that CSV is properly batched."""
-        csv_file = temp_dir / "large.csv"
-        # Create 25 URLs with batch size of 10
-        urls = [f"https://example{i}.com" for i in range(25)]
-        df = pd.DataFrame({"url": urls})
-        df.to_csv(csv_file, index=False)
-
-        config = BatchConfig(batch_size=10)
-        processor = BatchProcessor(config)
-
-        batches = list(processor.read_input_file(csv_file))
-
-        # Should create 3 batches: 10, 10, 5
-        assert len(batches) == 3
-        assert len(batches[0]) == 10
-        assert len(batches[1]) == 10
-        assert len(batches[2]) == 5
-
-    def test_read_nonexistent_file(self):
-        """Test reading non-existent file raises error."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
-
+    def test_unsupported_and_missing_files(self, temp_dir):
+        processor = BatchProcessor(BatchConfig())
+        (temp_dir / "in.pdf").write_text("x")
+        with pytest.raises(InputFileError):
+            list(processor.read_input_file(temp_dir / "in.pdf"))
         with pytest.raises(Exception):
-            list(processor.read_input_file(Path("nonexistent.csv")))
+            list(processor.read_input_file(temp_dir / "missing.csv"))
 
-    def test_read_file_missing_column(self, temp_dir):
-        """Test reading file with missing URL column."""
-        csv_file = temp_dir / "no_url.csv"
-        df = pd.DataFrame({"other_column": ["value1", "value2"]})
-        df.to_csv(csv_file, index=False)
+    def test_text_and_excel_inputs(self, temp_dir):
+        txt = temp_dir / "in.txt"
+        txt.write_text("https://a.example.org\n\nhttps://b.example.org\n")
+        xlsx = temp_dir / "in.xlsx"
+        pd.DataFrame({"url": ["https://a.example.org", None, "https://b.example.org"]}).to_excel(xlsx, index=False)
+        processor = BatchProcessor(BatchConfig())
+        assert list(processor.read_input_file(txt)) == [["https://a.example.org", "https://b.example.org"]]
+        assert list(processor.read_input_file(xlsx)) == [["https://a.example.org", "https://b.example.org"]]
+        assert processor.count_input_rows(xlsx) == 3
+        assert processor.count_input_rows(txt) == 2
 
-        config = BatchConfig()
-        processor = BatchProcessor(config)
-
-        batches = list(processor.read_input_file(csv_file, url_column="url"))
-
-        # Should handle gracefully (empty or error logged)
-        assert len(batches) == 0
+    def test_count_rows_handles_quoted_newlines(self, temp_dir):
+        csv_file = temp_dir / "in.csv"
+        csv_file.write_text('url,note\nhttps://a.example.org,"line one\nline two"\nhttps://b.example.org,x\n')
+        assert BatchProcessor(BatchConfig()).count_input_rows(csv_file) == 2
 
 
 @pytest.mark.unit
 class TestResultSaving:
-    """Test result saving functionality."""
+    def test_csv_uses_plain_values(self, temp_dir, mock_check_result, mock_error_result):
+        """Regression: CSV output contained 'StatusResult.ACTIVE' and 'None'."""
+        output = temp_dir / "results.csv"
+        BatchProcessor(BatchConfig()).save_results_batch([mock_check_result, mock_error_result], output, append=False)
+        df = read_results_csv(output)
+        assert list(df.columns) == RESULT_COLUMNS
+        assert df["status_result"].tolist() == ["active", "error"]
+        assert df["error_category"].tolist() == ["", "dns_error"]
 
-    def test_save_results_csv(self, temp_dir, mock_check_result):
-        """Test saving results to CSV."""
-        config = BatchConfig(output_format='csv')
-        processor = BatchProcessor(config)
+    def test_append(self, temp_dir, mock_check_result):
+        output = temp_dir / "results.csv"
+        processor = BatchProcessor(BatchConfig())
+        processor.save_results_batch([mock_check_result], output, append=False)
+        processor.save_results_batch([mock_check_result], output, append=True)
+        assert len(pd.read_csv(output)) == 2
 
-        output_file = temp_dir / "results.csv"
-        results = [mock_check_result]
+    def test_filters(self, temp_dir, mock_check_result, mock_error_result):
+        output = temp_dir / "results.csv"
+        processor = BatchProcessor(BatchConfig(include_inactive=False, include_errors=False))
+        processor.save_results_batch([mock_check_result, mock_error_result], output, append=False)
+        assert len(pd.read_csv(output)) == 1
 
-        processor.save_results_batch(results, output_file, append=False)
+    @pytest.mark.parametrize("suffix", [".json", ".xlsx"])
+    def test_json_and_excel(self, temp_dir, suffix, mock_check_result):
+        output = temp_dir / f"results{suffix}"
+        BatchProcessor(BatchConfig()).save_results_batch([mock_check_result], output, append=False)
+        if suffix == ".json":
+            data = json.loads(output.read_text())
+            assert data[0]["status_result"] == "active" and data[0]["status_code"] == 200
+        else:
+            assert pd.read_excel(output)["status_result"].tolist() == ["active"]
 
-        assert output_file.exists()
-        df = pd.read_csv(output_file)
-        assert len(df) == 1
-        assert "url" in df.columns
-
-    def test_save_results_append(self, temp_dir, mock_check_result):
-        """Test appending results to existing file."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
-
-        output_file = temp_dir / "results.csv"
-
-        # Save first batch
-        processor.save_results_batch([mock_check_result], output_file, append=False)
-
-        # Append second batch
-        processor.save_results_batch([mock_check_result], output_file, append=True)
-
-        df = pd.read_csv(output_file)
-        assert len(df) == 2
-
-    def test_save_results_filters_inactive(self, temp_dir, mock_check_result, mock_error_result):
-        """Test that inactive results are filtered when configured."""
-        config = BatchConfig(include_inactive=False, include_errors=False)
-        processor = BatchProcessor(config)
-
-        output_file = temp_dir / "results.csv"
-        results = [mock_check_result, mock_error_result]  # One active, one error
-
-        processor.save_results_batch(results, output_file, append=False)
-
-        df = pd.read_csv(output_file)
-        assert len(df) == 1  # Only active result
-
-    def test_save_results_includes_all(self, temp_dir, mock_check_result, mock_error_result):
-        """Test that all results are saved when configured."""
-        config = BatchConfig(include_inactive=True, include_errors=True)
-        processor = BatchProcessor(config)
-
-        output_file = temp_dir / "results.csv"
-        results = [mock_check_result, mock_error_result]
-
-        processor.save_results_batch(results, output_file, append=False)
-
-        df = pd.read_csv(output_file)
-        assert len(df) == 2
+    def test_unsupported_output_format_raises(self, temp_dir, mock_check_result):
+        """Regression: unsupported formats were logged and the results silently lost."""
+        with pytest.raises(ValueError, match="Unsupported output format"):
+            BatchProcessor(BatchConfig()).save_results_batch([mock_check_result], temp_dir / "results.txt")
 
 
 @pytest.mark.unit
-class TestStatsUpdating:
-    """Test statistics updating functionality."""
+class TestProcessFile:
+    async def test_every_row_is_written_by_default(self, temp_dir):
+        """Regression: invalid rows were never written and errors were dropped by default."""
+        rows = ["https://up.example.org", "https://down.example.org", "", "not a url", "https://up.example.org"]
+        csv_file = write_csv(temp_dir / "in.csv", rows)
+        output = temp_dir / "out.csv"
+        processor = BatchProcessor(BatchConfig(batch_size=2, retry_count=0))
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            stats = await processor.process_file(csv_file, output)
+        df = read_results_csv(output)
+        assert len(df) == len(rows)
+        assert df["status_result"].tolist() == ["active", "inactive", "invalid_url", "invalid_url", "active"]
+        assert df["error_message"][2] == "Empty URL"
+        assert (stats.total_input_urls, stats.processed, stats.batches_processed, stats.total_batches) == (5, 5, 3, 3)
+        assert (stats.active_websites, stats.inactive_websites, stats.error_websites) == (2, 1, 2)
+        assert not progress_path_for(output).exists()
 
-    def test_update_stats_active(self, mock_check_result):
-        """Test stats update for active websites."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
+    async def test_total_is_counted_when_streaming(self, temp_dir):
+        """Regression: memory-efficient mode reported 'Total URLs processed: 0'."""
+        csv_file = write_csv(temp_dir / "in.csv", [f"https://s{i}.example.org" for i in range(7)])
+        processor = BatchProcessor(BatchConfig(batch_size=3, memory_efficient=True))
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            stats = await processor.process_file(csv_file, temp_dir / "out.csv")
+        assert stats.total_input_urls == 7
 
-        processor.update_stats([mock_check_result])
+    async def test_active_only_filter(self, temp_dir):
+        csv_file = write_csv(temp_dir / "in.csv", ["https://up.example.org", "https://down.example.org", "x"])
+        output = temp_dir / "out.csv"
+        processor = BatchProcessor(BatchConfig(include_inactive=False, include_errors=False))
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            await processor.process_file(csv_file, output)
+        assert read_results_csv(output)["url"].tolist() == ["https://up.example.org"]
 
-        assert processor.stats.active_websites == 1
-        assert processor.stats.inactive_websites == 0
-        assert processor.stats.error_websites == 0
+    async def test_fresh_run_replaces_stale_output(self, temp_dir):
+        """Regression: a run whose first batch wrote nothing appended to the previous run's file."""
+        csv_file = write_csv(temp_dir / "in.csv", ["https://up.example.org"])
+        output = temp_dir / "out.csv"
+        output.write_text("url,status_result\nhttps://stale.example.org,active\n")
+        processor = BatchProcessor(BatchConfig())
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            await processor.process_file(csv_file, output)
+        assert read_results_csv(output)["url"].tolist() == ["https://up.example.org"]
 
-    def test_update_stats_error(self, mock_error_result):
-        """Test stats update for error results."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
+    @pytest.mark.parametrize("suffix", [".json", ".xlsx"])
+    async def test_json_and_excel_outputs(self, temp_dir, suffix):
+        csv_file = write_csv(temp_dir / "in.csv", ["https://up.example.org", "https://down.example.org"])
+        output = temp_dir / f"out{suffix}"
+        processor = BatchProcessor(BatchConfig(batch_size=1))
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            await processor.process_file(csv_file, output)
+        assert not partial_path_for(output).exists()
+        if suffix == ".json":
+            data = json.loads(output.read_text(encoding="utf-8"))
+            assert [d["status_code"] for d in data] == [200, 404]
+        else:
+            assert pd.read_excel(output)["status_code"].tolist() == [200, 404]
 
-        processor.update_stats([mock_error_result])
+    async def test_input_errors(self, temp_dir):
+        processor = BatchProcessor(BatchConfig())
+        with pytest.raises(FileNotFoundError):
+            await processor.process_file(temp_dir / "missing.csv", temp_dir / "out.csv")
+        csv_file = write_csv(temp_dir / "in.csv", ["x"], column="other")
+        with pytest.raises(InputFileError):
+            await BatchProcessor(BatchConfig()).process_file(csv_file, temp_dir / "out.csv")
+        with pytest.raises(ValueError, match="Unsupported output format"):
+            await BatchProcessor(BatchConfig()).process_file(csv_file, temp_dir / "out.txt")
 
-        assert processor.stats.active_websites == 0
-        assert processor.stats.error_websites == 1
+    async def test_progress_callback_receives_cumulative_stats(self, temp_dir):
+        csv_file = write_csv(temp_dir / "in.csv", [f"https://s{i}.example.org" for i in range(5)])
+        seen = []
 
-    def test_update_stats_processing_rate(self, mock_check_result):
-        """Test processing rate calculation."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
+        async def callback(stats, results):
+            seen.append((stats.processed, len(results)))
 
-        # Update stats with some results
-        processor.update_stats([mock_check_result] * 10)
+        processor = BatchProcessor(BatchConfig(batch_size=2), progress_callback=callback)
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            await processor.process_file(csv_file, temp_dir / "out.csv")
+        assert seen == [(2, 2), (4, 2), (5, 1)]
 
-        assert processor.stats.processing_rate > 0
+    async def test_dataframe(self, temp_dir):
+        processor = BatchProcessor(BatchConfig(batch_size=5))
+        df = pd.DataFrame({"url": [f"https://s{i}.example.org" for i in range(10)]})
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch):
+            stats = await processor.process_dataframe(df, temp_dir / "out.csv")
+        assert stats.batches_processed == 2
+        assert len(read_results_csv(temp_dir / "out.csv")) == 10
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-class TestBatchProcessing:
-    """Test batch processing workflow."""
+class TestResume:
+    async def _run(self, csv_file, output, stop_after_batches=None, resume=False, batch_size=3):
+        calls = {"batches": 0}
 
-    async def test_process_dataframe(self, temp_dir):
-        """Test processing a DataFrame directly."""
-        config = BatchConfig(batch_size=5)
-        processor = BatchProcessor(config)
+        def callback(stats, results):
+            calls["batches"] += 1
 
-        # Create test DataFrame
-        df = pd.DataFrame({
-            "url": [f"https://example{i}.com" for i in range(10)]
-        })
+        def should_stop():
+            return stop_after_batches is not None and calls["batches"] >= stop_after_batches
 
-        output_file = temp_dir / "results.csv"
+        processor = BatchProcessor(BatchConfig(batch_size=batch_size), progress_callback=callback, should_stop=should_stop)
+        with patch.object(processor.checker, "_fetch", side_effect=fake_fetch) as fetch:
+            stats = await processor.process_file(csv_file, output, resume=resume)
+        return processor, stats, fetch.call_count
 
-        # Mock the checker
-        with patch.object(processor.checker, 'check_websites_batch') as mock_check:
-            mock_check.return_value = [Mock(status_result=StatusResult.ACTIVE)] * 5
+    async def test_stop_and_resume_without_duplicates(self, temp_dir):
+        urls = [f"https://site{i}.example.org" for i in range(10)]
+        csv_file = write_csv(temp_dir / "in.csv", urls)
+        output = temp_dir / "out.csv"
 
-            stats = await processor.process_dataframe(df, output_file)
+        first, _, _ = await self._run(csv_file, output, stop_after_batches=2)
+        assert first.stopped is True
+        assert progress_path_for(output).exists()
+        assert len(read_results_csv(output)) == 6
 
-            assert stats.batches_processed == 2  # 10 URLs / 5 batch size
-            assert mock_check.call_count == 2
+        second, stats, requests = await self._run(csv_file, output, resume=True)
+        assert second.stopped is False
+        assert requests == 4  # only the remaining rows were checked
+        df = read_results_csv(output)
+        assert df["url"].tolist() == urls
+        assert (stats.processed, stats.resumed_rows, stats.total_input_urls) == (10, 6, 10)
+        assert not progress_path_for(output).exists()
 
-    async def test_process_file_integration(self, sample_csv_file, temp_dir):
-        """Test processing a file end-to-end."""
-        config = BatchConfig(batch_size=10)
-        processor = BatchProcessor(config)
+    async def test_resume_truncates_rows_written_after_the_last_checkpoint(self, temp_dir):
+        """A crash between writing a batch and saving progress must not duplicate rows."""
+        urls = [f"https://site{i}.example.org" for i in range(6)]
+        csv_file = write_csv(temp_dir / "in.csv", urls)
+        output = temp_dir / "out.csv"
+        await self._run(csv_file, output, stop_after_batches=1)
+        with open(output, "a", encoding="utf-8") as handle:  # simulate a half-committed batch
+            handle.write("https://site3.example.org,partial,row\n")
+        await self._run(csv_file, output, resume=True)
+        assert read_results_csv(output)["url"].tolist() == urls
 
-        output_file = temp_dir / "results.csv"
+    async def test_resume_with_changed_input_starts_over(self, temp_dir):
+        csv_file = write_csv(temp_dir / "in.csv", [f"https://site{i}.example.org" for i in range(6)])
+        output = temp_dir / "out.csv"
+        await self._run(csv_file, output, stop_after_batches=1)
+        write_csv(csv_file, [f"https://other{i}.example.org" for i in range(4)])
+        _, stats, requests = await self._run(csv_file, output, resume=True)
+        assert requests == 4 and stats.resumed_rows == 0
+        assert len(read_results_csv(output)) == 4
 
-        # Mock the checker to avoid actual HTTP requests
-        with patch.object(processor.checker, 'check_websites_batch') as mock_check:
-            mock_result = Mock(status_result=StatusResult.ACTIVE)
-            mock_check.return_value = [mock_result] * 5
-
-            stats = await processor.process_file(sample_csv_file, output_file)
-
-            assert stats.batches_processed > 0
-            assert mock_check.called
+    async def test_resume_json_output(self, temp_dir):
+        urls = [f"https://site{i}.example.org" for i in range(7)]
+        csv_file = write_csv(temp_dir / "in.csv", urls)
+        output = temp_dir / "out.json"
+        await self._run(csv_file, output, stop_after_batches=1, batch_size=2)
+        assert partial_path_for(output).exists() and not output.exists()
+        await self._run(csv_file, output, resume=True, batch_size=2)
+        assert [row["url"] for row in json.loads(output.read_text())] == urls
 
 
 @pytest.mark.unit
 class TestReportGeneration:
-    """Test report generation functionality."""
-
     def test_generate_report(self, temp_dir):
-        """Test generating processing report."""
-        config = BatchConfig()
-        processor = BatchProcessor(config)
-
-        # Set some stats
+        processor = BatchProcessor(BatchConfig())
         processor.stats.total_input_urls = 100
         processor.stats.active_websites = 75
         processor.stats.inactive_websites = 20
         processor.stats.error_websites = 5
-
-        report_file = temp_dir / "report.json"
-        report = processor.generate_report(report_file)
-
-        assert report_file.exists()
-        assert "processing_summary" in report
+        report = processor.generate_report(temp_dir / "report.json")
+        assert (temp_dir / "report.json").exists()
         assert report["processing_summary"]["total_input_urls"] == 100
+        assert report["processing_summary"]["processed_urls"] == 100
         assert report["processing_summary"]["active_websites"] == 75
+        assert StatusResult.ACTIVE.value == "active"

@@ -118,51 +118,6 @@ class TestBasicFunctionality:
 class TestURLValidation:
     """Test URL validation functionality."""
     
-    def test_url_parsing(self):
-        """Test basic URL parsing without external dependencies."""
-        from urllib.parse import urlparse
-        
-        # Valid URLs
-        valid_urls = [
-            "https://example.com",
-            "http://example.com",
-            "https://subdomain.example.com",
-            "https://example.com/path",
-            "https://example.com:8080",
-            "https://example.com/path?query=value",
-            "https://example.com/path#fragment",
-        ]
-        
-        for url in valid_urls:
-            parsed = urlparse(url)
-            assert parsed.scheme in ['http', 'https']
-            assert parsed.netloc
-            assert '.' in parsed.netloc
-    
-    def test_invalid_urls(self):
-        """Test detection of invalid URLs."""
-        from urllib.parse import urlparse
-        
-        invalid_urls = [
-            "not-a-url",
-            "ftp://example.com",  # Not HTTP/HTTPS
-            "",
-            "http://",
-            "https://",
-            "javascript:alert('test')",
-            "mailto:test@example.com",
-        ]
-        
-        for url in invalid_urls:
-            parsed = urlparse(url)
-            # Either no scheme/netloc or wrong scheme
-            is_invalid = (
-                not parsed.scheme or 
-                not parsed.netloc or 
-                parsed.scheme not in ['http', 'https']
-            )
-            assert is_invalid, f"URL should be invalid: {url}"
-    
     @pytest.mark.skipif(not IMPORTS_AVAILABLE, reason="Required modules not available")
     def test_url_normalization(self):
         """Test URL normalization functionality."""
@@ -191,46 +146,6 @@ class TestURLValidation:
 
 class TestDataStructures:
     """Test data structure functionality."""
-    
-    def test_list_processing(self):
-        """Test basic list processing operations."""
-        urls = [
-            "https://example1.com",
-            "https://example2.com", 
-            "https://example3.com"
-        ]
-        
-        # Test list operations
-        assert len(urls) == 3
-        assert urls[0] == "https://example1.com"
-        
-        # Test list comprehension
-        https_urls = [url for url in urls if url.startswith('https://')]
-        assert len(https_urls) == 3
-        
-        # Test filtering
-        com_domains = [url for url in urls if url.endswith('.com')]
-        assert len(com_domains) == 3
-    
-    def test_dictionary_operations(self):
-        """Test dictionary operations for configuration."""
-        config = {
-            "checker": {
-                "max_concurrent": 100,
-                "timeout": 10
-            },
-            "batch": {
-                "batch_size": 1000,
-                "save_interval": 10
-            }
-        }
-        
-        assert config["checker"]["max_concurrent"] == 100
-        assert config["batch"]["batch_size"] == 1000
-        
-        # Test nested access
-        checker_config = config.get("checker", {})
-        assert checker_config.get("timeout") == 10
     
     @pytest.mark.skipif(not IMPORTS_AVAILABLE, reason="Required modules not available")
     def test_check_result_creation(self):
@@ -307,41 +222,3 @@ class TestErrorHandling:
         # Small concurrent limit
         config2 = BatchConfig(max_concurrent=1)
         assert config2.max_concurrent == 1
-
-
-class TestIntegration:
-    """Basic integration tests."""
-    
-    def test_pandas_available(self):
-        """Test that pandas is available for data processing."""
-        try:
-            import pandas as pd
-            
-            # Test basic DataFrame operations
-            df = pd.DataFrame({
-                'url': ['https://example.com', 'https://test.com'],
-                'expected': ['active', 'active']
-            })
-            
-            assert len(df) == 2
-            assert 'url' in df.columns
-            assert df['url'].iloc[0] == 'https://example.com'
-            
-        except ImportError:
-            pytest.skip("pandas not available")
-    
-    def test_aiohttp_available(self):
-        """Test that aiohttp is available for HTTP operations."""
-        try:
-            import aiohttp
-            
-            # Test that we can create basic aiohttp components
-            timeout = aiohttp.ClientTimeout(total=10)
-            assert timeout.total == 10
-            
-        except ImportError:
-            pytest.skip("aiohttp not available")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

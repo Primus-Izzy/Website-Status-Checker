@@ -1,265 +1,70 @@
-"""
-Pytest Configuration and Shared Fixtures
+"""Shared fixtures. No test in this suite needs internet access."""
 
-Provides common fixtures and configuration for all test modules.
-"""
-
-import pytest
-import asyncio
-import sys
+import ipaddress
 import os
-from pathlib import Path
-from typing import AsyncGenerator, Generator
-import tempfile
 import shutil
+import tempfile
+from pathlib import Path
+from typing import Generator
 
-from website_status_checker.core.checker import WebsiteStatusChecker, CheckResult, StatusResult
-from website_status_checker.core.batch import BatchProcessor, BatchConfig
-from website_status_checker.config import AppConfig, CheckerConfig
 import pandas as pd
+import pytest
+
+from website_status_checker.core import safety
+from website_status_checker.core.checker import CheckResult, ErrorCategory, StatusResult
+from tests.support.fixture_server import ThreadedFixtureServer, fixture_resolver
 
 
-# ==============================================================================
-# Pytest Configuration
-# ==============================================================================
-
-def pytest_configure(config):
-    """Configure pytest with custom markers."""
-    config.addinivalue_line(
-        "markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')"
-    )
-    config.addinivalue_line(
-        "markers", "integration: marks tests as integration tests"
-    )
-    config.addinivalue_line(
-        "markers", "security: marks tests as security tests"
-    )
-    config.addinivalue_line(
-        "markers", "unit: marks tests as unit tests"
-    )
-    config.addinivalue_line(
-        "markers", "performance: marks tests as performance tests"
-    )
-
-
-# ==============================================================================
-# Event Loop Fixtures
-# ==============================================================================
-
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create an instance of the default event loop for the test session."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
-
-# ==============================================================================
-# Temporary Directory Fixtures
-# ==============================================================================
+# ---------------------------------------------------------------------------
+# Files and environment
+# ---------------------------------------------------------------------------
 
 @pytest.fixture
 def temp_dir() -> Generator[Path, None, None]:
-    """Create a temporary directory for test files."""
-    temp_path = Path(tempfile.mkdtemp())
-    yield temp_path
-    # Cleanup
-    shutil.rmtree(temp_path, ignore_errors=True)
+    path = Path(tempfile.mkdtemp())
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture
-def test_data_dir() -> Path:
-    """Get the test data directory."""
-    data_dir = Path(__file__).parent / "data"
-    data_dir.mkdir(exist_ok=True)
-    return data_dir
+def clean_env():
+    """Remove configuration variables for the duration of a test."""
+    original = os.environ.copy()
+    for var in (
+        "ENV", "DEBUG", "SSL_VERIFY_DEFAULT", "DEFAULT_CONCURRENT", "DEFAULT_TIMEOUT",
+        "DEFAULT_RETRY_COUNT", "DEFAULT_BATCH_SIZE", "SECRET_KEY", "ALLOWED_ORIGINS",
+        "LOG_LEVEL", "LOG_FORMAT",
+    ):
+        os.environ.pop(var, None)
+    yield
+    os.environ.clear()
+    os.environ.update(original)
 
-
-# ==============================================================================
-# Configuration Fixtures
-# ==============================================================================
 
 @pytest.fixture
-def test_config() -> AppConfig:
-    """Create a test application configuration."""
-    # Set test environment variables
-    os.environ["ENV"] = "development"
-    os.environ["DEBUG"] = "true"
+def production_env(clean_env):
+    os.environ["ENV"] = "production"
+    os.environ["DEBUG"] = "false"
     os.environ["SSL_VERIFY_DEFAULT"] = "true"
+    os.environ["ALLOWED_ORIGINS"] = "https://example.com"
+    yield
 
-    return AppConfig()
-
-
-@pytest.fixture
-def checker_config() -> CheckerConfig:
-    """Create a test checker configuration."""
-    return CheckerConfig(
-        max_concurrent=10,
-        timeout=5,
-        retry_count=1,
-        verify_ssl=True
-    )
-
-
-@pytest.fixture
-def batch_config() -> BatchConfig:
-    """Create a test batch configuration."""
-    return BatchConfig(
-        batch_size=10,
-        max_concurrent=5,
-        timeout=5,
-        retry_count=1,
-        verify_ssl=True
-    )
-
-
-# ==============================================================================
-# Checker Fixtures
-# ==============================================================================
-
-@pytest.fixture
-async def checker() -> AsyncGenerator[WebsiteStatusChecker, None]:
-    """Create a WebsiteStatusChecker instance for testing."""
-    checker = WebsiteStatusChecker(
-        max_concurrent=10,
-        timeout=5,
-        retry_count=1,
-        verify_ssl=True
-    )
-    yield checker
-    # Cleanup
-    await checker.close()
-
-
-@pytest.fixture
-async def checker_no_ssl() -> AsyncGenerator[WebsiteStatusChecker, None]:
-    """Create a WebsiteStatusChecker with SSL verification disabled."""
-    checker = WebsiteStatusChecker(
-        max_concurrent=10,
-        timeout=5,
-        retry_count=1,
-        verify_ssl=False
-    )
-    yield checker
-    await checker.close()
-
-
-# ==============================================================================
-# Batch Processor Fixtures
-# ==============================================================================
-
-@pytest.fixture
-def batch_processor(batch_config: BatchConfig) -> BatchProcessor:
-    """Create a BatchProcessor instance for testing."""
-    return BatchProcessor(batch_config)
-
-
-# ==============================================================================
-# Sample Data Fixtures
-# ==============================================================================
-
-@pytest.fixture
-def sample_urls() -> list[str]:
-    """Provide a list of sample URLs for testing."""
-    return [
-        "https://www.google.com",
-        "https://www.github.com",
-        "https://www.python.org",
-        "https://httpbin.org/status/200",
-        "https://httpbin.org/status/404",
-        "https://httpbin.org/status/500",
-    ]
-
-
-@pytest.fixture
-def invalid_urls() -> list[str]:
-    """Provide a list of invalid URLs for testing."""
-    return [
-        "not-a-url",
-        "http://",
-        "ftp://example.com",
-        "javascript:alert('test')",
-        "mailto:test@example.com",
-        "",
-        "localhost",
-        "example",
-    ]
-
-
-@pytest.fixture
-def mixed_urls() -> list[str]:
-    """Provide a mix of valid and invalid URLs."""
-    return [
-        "https://www.google.com",
-        "not-a-url",
-        "https://httpbin.org/status/200",
-        "http://",
-        "www.github.com",
-        "example.com",
-    ]
-
-
-# ==============================================================================
-# CSV Test Data Fixtures
-# ==============================================================================
 
 @pytest.fixture
 def sample_csv_file(temp_dir: Path) -> Path:
-    """Create a sample CSV file with URLs."""
     csv_file = temp_dir / "test_urls.csv"
-
-    df = pd.DataFrame({
-        "url": [
-            "https://www.google.com",
-            "https://www.github.com",
-            "https://www.python.org",
-            "https://httpbin.org/status/200",
-            "https://httpbin.org/status/404",
-        ]
-    })
-
-    df.to_csv(csv_file, index=False)
+    pd.DataFrame({"url": ["https://www.example.org", "www.example.com", "example.net/page"]}).to_csv(
+        csv_file, index=False
+    )
     return csv_file
 
 
-@pytest.fixture
-def large_csv_file(temp_dir: Path) -> Path:
-    """Create a large CSV file for performance testing."""
-    csv_file = temp_dir / "large_urls.csv"
-
-    # Create 1000 URLs
-    urls = [f"https://example{i}.com" for i in range(1000)]
-    df = pd.DataFrame({"url": urls})
-
-    df.to_csv(csv_file, index=False)
-    return csv_file
-
-
-@pytest.fixture
-def invalid_csv_file(temp_dir: Path) -> Path:
-    """Create a CSV file with invalid URLs."""
-    csv_file = temp_dir / "invalid_urls.csv"
-
-    df = pd.DataFrame({
-        "url": [
-            "not-a-url",
-            "http://",
-            "ftp://example.com",
-            "javascript:alert('test')",
-        ]
-    })
-
-    df.to_csv(csv_file, index=False)
-    return csv_file
-
-
-# ==============================================================================
-# Mock Response Fixtures
-# ==============================================================================
+# ---------------------------------------------------------------------------
+# Results
+# ---------------------------------------------------------------------------
 
 @pytest.fixture
 def mock_check_result() -> CheckResult:
-    """Create a mock CheckResult for testing."""
     return CheckResult(
         url="https://example.com",
         normalized_url="https://example.com",
@@ -270,113 +75,82 @@ def mock_check_result() -> CheckResult:
         response_time=0.5,
         timestamp=1234567890.0,
         retry_count=0,
-        final_url="https://example.com"
+        final_url="https://example.com",
     )
 
 
 @pytest.fixture
 def mock_error_result() -> CheckResult:
-    """Create a mock error CheckResult for testing."""
-    from website_status_checker.core.checker import ErrorCategory
-
     return CheckResult(
-        url="https://nonexistent.example",
-        normalized_url="https://nonexistent.example",
+        url="https://nonexistent.example.org",
+        normalized_url="https://nonexistent.example.org",
         status_result=StatusResult.ERROR,
         status_code=0,
         error_category=ErrorCategory.DNS_ERROR,
-        error_message="DNS resolution failed",
+        error_message="DNS lookup failed",
         response_time=2.0,
         timestamp=1234567890.0,
         retry_count=2,
-        final_url=""
+        final_url="",
     )
 
 
-# ==============================================================================
-# Environment Variable Fixtures
-# ==============================================================================
+# ---------------------------------------------------------------------------
+# Local fixture server (127.0.0.1 only)
+# ---------------------------------------------------------------------------
 
-@pytest.fixture
-def clean_env():
-    """Clean environment variables for testing."""
-    # Store original env vars
-    original_env = os.environ.copy()
-
-    # Clear relevant env vars
-    test_vars = [
-        "ENV", "DEBUG", "SSL_VERIFY_DEFAULT", "DEFAULT_CONCURRENT",
-        "DEFAULT_TIMEOUT", "SECRET_KEY", "ALLOWED_ORIGINS"
-    ]
-
-    for var in test_vars:
-        os.environ.pop(var, None)
-
-    yield
-
-    # Restore original env vars
-    os.environ.clear()
-    os.environ.update(original_env)
+@pytest.fixture(scope="session")
+def _fixture_server_session():
+    server = ThreadedFixtureServer().start()
+    yield server
+    server.stop()
 
 
 @pytest.fixture
-def production_env(clean_env):
-    """Set up production environment variables."""
-    os.environ["ENV"] = "production"
-    os.environ["DEBUG"] = "false"
-    os.environ["SSL_VERIFY_DEFAULT"] = "true"
-    os.environ["SECRET_KEY"] = "test-secret-key-with-sufficient-length-for-production"
-    os.environ["ALLOWED_ORIGINS"] = "https://example.com"
-    yield
+def fixture_server(_fixture_server_session):
+    """The shared fixture server with its counters reset."""
+    _fixture_server_session.reset_counters()
+    return _fixture_server_session
 
 
-# ==============================================================================
-# FastAPI Test Client Fixtures
-# ==============================================================================
+@pytest.fixture
+def resolver():
+    """Resolver mapping the fixture host names (including IDN names) to 127.0.0.1."""
+    return fixture_resolver()
+
+
+@pytest.fixture
+def allow_loopback(monkeypatch):
+    """
+    Treat 127.0.0.0/8 as public for the duration of a test.
+
+    This is the test seam for the SSRF policy: every check (URL validation,
+    DNS results, redirect targets) goes through ``safety.is_public_address``.
+    Production code never changes it; other private ranges stay blocked.
+    """
+    original = safety.is_public_address
+    loopback = ipaddress.ip_network("127.0.0.0/8")
+
+    def is_public_address(address):
+        parsed = safety.parse_ip(address) if isinstance(address, str) else address
+        if parsed is not None and parsed.version == 4 and parsed in loopback:
+            return True
+        return original(address)
+
+    monkeypatch.setattr(safety, "is_public_address", is_public_address)
+    return is_public_address
+
+
+# ---------------------------------------------------------------------------
+# Web GUI
+# ---------------------------------------------------------------------------
 
 @pytest.fixture
 def test_client():
-    """Create a test client for FastAPI application."""
+    """FastAPI test client for the web GUI."""
     from fastapi.testclient import TestClient
+
     from website_status_checker.web.main import app
 
-    return TestClient(app)
-
-
-# ==============================================================================
-# Helper Functions
-# ==============================================================================
-
-def create_test_csv(file_path: Path, urls: list[str], column_name: str = "url") -> None:
-    """
-    Helper function to create a test CSV file.
-
-    Args:
-        file_path: Path to CSV file
-        urls: List of URLs to include
-        column_name: Name of the URL column
-    """
-    df = pd.DataFrame({column_name: urls})
-    df.to_csv(file_path, index=False)
-
-
-def assert_check_result_valid(result: CheckResult) -> None:
-    """
-    Helper function to assert CheckResult is valid.
-
-    Args:
-        result: CheckResult to validate
-    """
-    assert result is not None
-    assert isinstance(result, CheckResult)
-    assert result.url is not None
-    assert isinstance(result.status_result, StatusResult)
-    assert isinstance(result.status_code, int)
-    assert isinstance(result.response_time, (int, float))
-    assert isinstance(result.timestamp, (int, float))
-    assert isinstance(result.retry_count, int)
-
-
-# Make helper functions available to all tests
-pytest.create_test_csv = create_test_csv
-pytest.assert_check_result_valid = assert_check_result_valid
+    with TestClient(app) as client:
+        yield client
