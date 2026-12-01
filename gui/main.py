@@ -20,7 +20,6 @@ from gui.middleware import setup_rate_limiting
 from gui.middleware.logging import setup_request_logging
 from gui.middleware.metrics import setup_metrics
 from gui.services.file_handler import FileHandler
-from gui.database.session import init_db, close_db
 from src.utils.logging_config import setup_logging, get_logger
 from src.utils.error_tracking import initialize_error_tracking
 
@@ -131,7 +130,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 # Include API routers
-from gui.api import upload, process, results, stats, sse, health, metrics, admin
+from gui.api import upload, process, results, stats, sse, health, metrics
 
 app.include_router(health.router, tags=["health"])
 app.include_router(upload.router, prefix="/api/upload", tags=["upload"])
@@ -139,7 +138,6 @@ app.include_router(process.router, prefix="/api/process", tags=["process"])
 app.include_router(results.router, prefix="/api/results", tags=["results"])
 app.include_router(stats.router, prefix="/api/stats", tags=["stats"])
 app.include_router(sse.router, prefix="/api/sse", tags=["sse"])
-app.include_router(admin.router, prefix="/api", tags=["admin"])
 
 # Include metrics router if enabled
 if settings.enable_metrics:
@@ -191,15 +189,6 @@ async def startup_event():
     logger.info(f"Rate limiting: {'enabled' if settings.rate_limit_enabled else 'disabled'}")
     logger.info(f"Max upload size: {settings.max_upload_size_mb}MB")
 
-    # Initialize database
-    try:
-        await init_db()
-        logger.info("Database initialized successfully")
-    except Exception as e:
-        logger.error(f"Failed to initialize database: {e}", exc_info=True)
-        if settings.is_production:
-            raise RuntimeError("Database initialization required for production") from e
-
     # Start background file cleanup task
     asyncio.create_task(cleanup_old_files_task())
     logger.info("Background file cleanup task started")
@@ -209,13 +198,6 @@ async def startup_event():
 async def shutdown_event():
     """Application shutdown event"""
     logger.info("Shutting down application")
-
-    # Close database connections
-    try:
-        await close_db()
-        logger.info("Database connections closed")
-    except Exception as e:
-        logger.error(f"Error closing database: {e}")
 
 
 if __name__ == "__main__":

@@ -11,10 +11,8 @@ from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
 from typing import Dict, Any, Optional
 from pathlib import Path
-from sqlalchemy import text
 
 from gui.config import get_settings
-from gui.database.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +55,8 @@ async def health_check():
     """
     uptime = time.time() - app_start_time
 
-    # Run health checks
-    db_check = await check_database()
-
     checks = {
         "api": "ok",
-        "database": db_check,
         "uploads_dir": check_directory(settings.upload_dir),
         "exports_dir": check_directory(settings.export_dir),
     }
@@ -162,12 +156,8 @@ async def detailed_health_check():
         "max_upload_mb": settings.max_upload_size_mb,
     }
 
-    # Health checks
-    db_check = await check_database()
-
     checks = {
         "api": "ok",
-        "database": db_check,
         "uploads_dir": check_directory(settings.upload_dir),
         "exports_dir": check_directory(settings.export_dir),
         "memory": check_memory(),
@@ -175,7 +165,7 @@ async def detailed_health_check():
     }
 
     # Determine overall status
-    critical_checks = ["api", "database", "uploads_dir", "exports_dir"]
+    critical_checks = ["api", "uploads_dir", "exports_dir"]
     critical_ok = all(checks[k] == "ok" for k in critical_checks)
     all_ok = all(v == "ok" for v in checks.values())
 
@@ -252,24 +242,6 @@ def check_disk() -> str:
         return f"warning: {disk.percent:.1f}% used"
     else:
         return "ok"
-
-
-async def check_database() -> str:
-    """
-    Check database connectivity.
-
-    Returns:
-        "ok" if database is accessible, error message otherwise
-    """
-    try:
-        async with AsyncSessionLocal() as session:
-            # Execute a simple query to verify connectivity
-            result = await session.execute(text("SELECT 1"))
-            result.scalar()
-        return "ok"
-    except Exception as e:
-        logger.error(f"Database health check failed: {e}")
-        return f"error: {str(e)[:100]}"
 
 
 def format_uptime(seconds: float) -> str:

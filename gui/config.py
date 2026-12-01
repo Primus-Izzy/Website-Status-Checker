@@ -59,12 +59,6 @@ class Settings(BaseSettings):
     log_format: str = Field(default="text", description="Log format: text or json")
     log_file: str = Field(default="", description="Log file path (empty for stdout only)")
 
-    # Authentication
-    admin_api_key: str = Field(default="", description="Admin API key for managing API keys")
-
-    # Database (for future use)
-    database_url: str = Field(default="sqlite:///./jobs.db", description="Database connection URL")
-
     # Job Management
     job_retention_hours: int = Field(default=24, description="Hours to retain completed jobs")
     max_concurrent_jobs: int = Field(default=10, description="Maximum concurrent processing jobs")
