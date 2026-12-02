@@ -1,19 +1,21 @@
-"""GUI data models and schemas"""
+"""Schemas for the web API."""
 
 from .schemas import (
-    ProcessingConfig,
-    JobStatus,
     JobProgress,
-    UploadResponse,
+    JobStatus,
+    ProcessingConfig,
     ProcessingResponse,
-    ResultsResponse
+    ResultsResponse,
+    StatisticsResponse,
+    UploadResponse,
 )
 
 __all__ = [
-    'ProcessingConfig',
-    'JobStatus',
-    'JobProgress',
-    'UploadResponse',
-    'ProcessingResponse',
-    'ResultsResponse'
+    "JobProgress",
+    "JobStatus",
+    "ProcessingConfig",
+    "ProcessingResponse",
+    "ResultsResponse",
+    "StatisticsResponse",
+    "UploadResponse",
 ]

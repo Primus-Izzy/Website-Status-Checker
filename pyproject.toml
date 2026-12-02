@@ -120,6 +120,8 @@ markers = [
 filterwarnings = [
     # aiohttp warns about this option on Python versions where it is a no-op.
     "ignore:enable_cleanup_closed ignored:DeprecationWarning",
+    # Recent Starlette releases prefer httpx2 for TestClient; httpx still works.
+    "ignore:Using .httpx. with .starlette.testclient. is deprecated",
 ]
 
 [tool.coverage.run]
@@ -140,8 +142,6 @@ extend-exclude = ["src/website_status_checker/web/static"]
 
 [tool.ruff.lint]
 # Correctness-focused: pyflakes, syntax/runtime errors, and a few bug-prone patterns.
-select = ["F", "E9", "E7", "B006", "B008", "B904"]
+# (B008 is not enabled: FastAPI declares parameters with calls such as File(...).)
+select = ["F", "E9", "E7", "B006", "B904"]
 ignore = ["E741"]
-
-[tool.ruff.lint.per-file-ignores]
-"tests/*" = ["B008"]

@@ -7,6 +7,12 @@ import tempfile
 from pathlib import Path
 from typing import Generator
 
+# Keep web GUI uploads and results out of the shared temp directory. This must
+# run before website_status_checker.web reads its settings.
+_WEB_DATA = Path(tempfile.mkdtemp(prefix="wsc-tests-"))
+os.environ.setdefault("UPLOAD_DIR", str(_WEB_DATA / "uploads"))
+os.environ.setdefault("EXPORT_DIR", str(_WEB_DATA / "exports"))
+
 import pandas as pd
 import pytest
 
@@ -147,10 +153,12 @@ def allow_loopback(monkeypatch):
 
 @pytest.fixture
 def test_client():
-    """FastAPI test client for the web GUI."""
+    """FastAPI test client for the web GUI (rate-limit counters reset for each test)."""
     from fastapi.testclient import TestClient
 
     from website_status_checker.web.main import app
+    from website_status_checker.web.middleware import limiter
 
+    limiter.reset()
     with TestClient(app) as client:
         yield client

@@ -1,34 +1,37 @@
-"""Pydantic schemas for API requests and responses"""
+"""Pydantic schemas for the web API."""
 
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
 
 
 class JobStatus(str, Enum):
-    """Job status enumeration"""
-    PENDING = "pending"
+    PENDING = "pending"  # uploaded, not started
     PROCESSING = "processing"
     COMPLETED = "completed"
+    CANCELLED = "cancelled"  # stopped by the user; partial results are kept
     FAILED = "failed"
 
 
+TERMINAL_STATUSES = (JobStatus.COMPLETED, JobStatus.CANCELLED, JobStatus.FAILED)
+
+
 class ProcessingConfig(BaseModel):
-    """Configuration for processing a job"""
-    batch_size: int = Field(default=1000, ge=1, le=10000)
-    concurrent: int = Field(default=100, ge=1, le=1000)
-    timeout: int = Field(default=10, ge=1, le=60)
-    retry_count: int = Field(default=2, ge=0, le=5)
-    url_column: str = Field(default="url")
-    include_inactive: bool = Field(default=True)
-    include_errors: bool = Field(default=False)
+    """Options for one job. Values above the server limits are clamped."""
+
+    batch_size: int = Field(default=500, ge=1, le=10000)
+    concurrent: int = Field(default=50, ge=1, le=1000)
+    timeout: int = Field(default=10, ge=1, le=300)
+    retry_count: int = Field(default=1, ge=0, le=10)
+    url_column: str = Field(default="url", min_length=1, max_length=200)
 
 
 class JobProgress(BaseModel):
-    """Real-time job progress information"""
     job_id: str
     status: JobStatus
+    filename: str = ""
     total_urls: int = 0
     processed_urls: int = 0
     active_count: int = 0
@@ -39,26 +42,27 @@ class JobProgress(BaseModel):
     processing_rate: float = 0.0
     eta_seconds: float = 0.0
     start_time: datetime
+    finished_time: Optional[datetime] = None
     errors: List[str] = Field(default_factory=list)
 
 
 class UploadResponse(BaseModel):
-    """Response after file upload"""
     job_id: str
     filename: str
     size: int
-    url_count: Optional[int] = None
+    url_count: int
+    columns: List[str] = Field(default_factory=list, description="Column names (CSV/Excel)")
+    suggested_column: Optional[str] = None
 
 
 class ProcessingResponse(BaseModel):
-    """Response when starting processing"""
     status: str
     job_id: str
     message: str = ""
+    config: Optional[ProcessingConfig] = None
 
 
 class ResultsResponse(BaseModel):
-    """Paginated results response"""
     job_id: str
     total_count: int
     page: int
@@ -68,7 +72,6 @@ class ResultsResponse(BaseModel):
 
 
 class StatisticsResponse(BaseModel):
-    """Statistics for charts and visualization"""
     job_id: str
     active_count: int
     inactive_count: int

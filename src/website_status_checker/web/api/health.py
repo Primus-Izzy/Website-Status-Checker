@@ -1,30 +1,25 @@
-"""
-Health Check API Endpoints
+"""Health check endpoints."""
 
-Provides detailed health check information for monitoring and orchestration.
-"""
-
-import psutil
 import time
-import logging
+from pathlib import Path
+from typing import Any, Dict
+
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
-from typing import Dict, Any, Optional
-from pathlib import Path
 
 from website_status_checker.web.config import get_settings
+from website_status_checker.web.services import get_services
 
-logger = logging.getLogger(__name__)
+try:
+    import psutil
+except ImportError:  # pragma: no cover
+    psutil = None
 
 router = APIRouter()
-settings = get_settings()
-
-# Store application start time
 app_start_time = time.time()
 
 
 class HealthResponse(BaseModel):
-    """Health check response model."""
     status: str
     version: str
     environment: str
@@ -32,245 +27,76 @@ class HealthResponse(BaseModel):
     checks: Dict[str, Any]
 
 
-class DetailedHealthResponse(BaseModel):
-    """Detailed health check response model."""
-    status: str
-    version: str
-    environment: str
-    uptime_seconds: float
-    system: Dict[str, Any]
-    application: Dict[str, Any]
-    checks: Dict[str, Any]
+def check_directory(path: Path) -> str:
+    """'ok' if the directory exists (or can be created) and is writable."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".health_check"
+        probe.touch()
+        probe.unlink()
+        return "ok"
+    except OSError as exc:
+        return f"error: {exc}"
 
 
-@router.get("/health", response_model=HealthResponse, tags=["health"])
+def _checks() -> Dict[str, str]:
+    files = get_services().files
+    return {"api": "ok", "uploads_dir": check_directory(files.upload_dir), "exports_dir": check_directory(files.export_dir)}
+
+
+@router.get("/health", response_model=HealthResponse)
 async def health_check():
-    """
-    Basic health check endpoint.
-
-    Returns basic health status and uptime. Suitable for load balancer health checks.
-
-    Returns:
-        HealthResponse with health status
-    """
-    uptime = time.time() - app_start_time
-
-    checks = {
-        "api": "ok",
-        "uploads_dir": check_directory(settings.upload_dir),
-        "exports_dir": check_directory(settings.export_dir),
-    }
-
-    # Determine overall status
-    all_ok = all(v == "ok" for v in checks.values())
-    overall_status = "healthy" if all_ok else "degraded"
-
+    """Overall health: 'healthy' when the data directories are writable."""
+    settings = get_settings()
+    checks = _checks()
     return HealthResponse(
-        status=overall_status,
+        status="healthy" if all(v == "ok" for v in checks.values()) else "degraded",
         version=settings.app_version,
         environment=settings.env,
-        uptime_seconds=uptime,
-        checks=checks
+        uptime_seconds=round(time.time() - app_start_time, 1),
+        checks=checks,
     )
 
 
-@router.get("/health/ready", tags=["health"])
+@router.get("/health/ready")
 async def readiness_check(response: Response):
-    """
-    Kubernetes readiness probe endpoint.
-
-    Checks if the application is ready to accept traffic.
-
-    Returns:
-        200 if ready, 503 if not ready
-    """
-    try:
-        # Check critical dependencies
-        upload_dir_ok = check_directory(settings.upload_dir) == "ok"
-        export_dir_ok = check_directory(settings.export_dir) == "ok"
-
-        if upload_dir_ok and export_dir_ok:
-            return {"status": "ready"}
-        else:
-            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-            return {"status": "not_ready", "reason": "directories_not_accessible"}
-
-    except Exception as e:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return {"status": "not_ready", "reason": str(e)}
+    """200 when the app can accept jobs, 503 otherwise."""
+    checks = _checks()
+    if all(v == "ok" for v in checks.values()):
+        return {"status": "ready"}
+    response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "not_ready", "checks": checks}
 
 
-@router.get("/health/live", tags=["health"])
+@router.get("/health/live")
 async def liveness_check():
-    """
-    Kubernetes liveness probe endpoint.
-
-    Simple check that the application is running.
-
-    Returns:
-        200 if alive
-    """
+    """200 while the process is running."""
     return {"status": "alive"}
 
 
-@router.get("/health/detailed", response_model=DetailedHealthResponse, tags=["health"])
+@router.get("/health/detailed")
 async def detailed_health_check():
-    """
-    Detailed health check with system metrics.
-
-    Provides comprehensive health information including system resources,
-    application metrics, and dependency status.
-
-    Returns:
-        DetailedHealthResponse with comprehensive health data
-    """
-    uptime = time.time() - app_start_time
-
-    # System metrics
-    system_info = {
-        "cpu": {
-            "count": psutil.cpu_count(),
-            "percent": psutil.cpu_percent(interval=0.1),
-        },
-        "memory": {
-            "total_mb": psutil.virtual_memory().total / (1024 ** 2),
-            "available_mb": psutil.virtual_memory().available / (1024 ** 2),
-            "percent_used": psutil.virtual_memory().percent,
-        },
-        "disk": {
-            "total_gb": psutil.disk_usage('/').total / (1024 ** 3),
-            "free_gb": psutil.disk_usage('/').free / (1024 ** 3),
-            "percent_used": psutil.disk_usage('/').percent,
-        }
-    }
-
-    # Application metrics
-    app_info = {
-        "uptime_seconds": uptime,
-        "uptime_human": format_uptime(uptime),
+    """Health plus job counts and process resource usage (not available in production)."""
+    settings = get_settings()
+    if settings.is_production:
+        return Response(status_code=404)
+    services = get_services()
+    details: Dict[str, Any] = {
+        "status": "healthy" if all(v == "ok" for v in _checks().values()) else "degraded",
         "version": settings.app_version,
-        "environment": settings.env,
-        "debug_mode": settings.debug,
-        "ssl_verification": settings.ssl_verify_default,
-        "rate_limiting": settings.rate_limit_enabled,
-        "max_upload_mb": settings.max_upload_size_mb,
+        "uptime_seconds": round(time.time() - app_start_time, 1),
+        "jobs": {"tracked": len(services.jobs), "running": services.jobs.running_count()},
+        "limits": {
+            "max_upload_size_mb": settings.max_upload_size_mb,
+            "max_urls_per_job": settings.max_urls_per_job,
+            "max_concurrency_per_job": settings.max_concurrency_per_job,
+            "max_concurrent_jobs": settings.max_concurrent_jobs,
+        },
     }
-
-    checks = {
-        "api": "ok",
-        "uploads_dir": check_directory(settings.upload_dir),
-        "exports_dir": check_directory(settings.export_dir),
-        "memory": check_memory(),
-        "disk": check_disk(),
-    }
-
-    # Determine overall status
-    critical_checks = ["api", "uploads_dir", "exports_dir"]
-    critical_ok = all(checks[k] == "ok" for k in critical_checks)
-    all_ok = all(v == "ok" for v in checks.values())
-
-    if critical_ok and all_ok:
-        overall_status = "healthy"
-    elif critical_ok:
-        overall_status = "degraded"
-    else:
-        overall_status = "unhealthy"
-
-    return DetailedHealthResponse(
-        status=overall_status,
-        version=settings.app_version,
-        environment=settings.env,
-        uptime_seconds=uptime,
-        system=system_info,
-        application=app_info,
-        checks=checks
-    )
-
-
-def check_directory(dir_path: str) -> str:
-    """
-    Check if directory exists and is writable.
-
-    Args:
-        dir_path: Directory path to check
-
-    Returns:
-        "ok" if directory is accessible, error message otherwise
-    """
-    try:
-        path = Path(dir_path)
-        if not path.exists():
-            path.mkdir(parents=True, exist_ok=True)
-
-        # Try to create a test file
-        test_file = path / ".health_check"
-        test_file.touch()
-        test_file.unlink()
-
-        return "ok"
-    except Exception as e:
-        return f"error: {str(e)}"
-
-
-def check_memory() -> str:
-    """
-    Check memory usage.
-
-    Returns:
-        "ok" if memory usage is acceptable, warning otherwise
-    """
-    memory = psutil.virtual_memory()
-    if memory.percent > 90:
-        return f"critical: {memory.percent:.1f}% used"
-    elif memory.percent > 75:
-        return f"warning: {memory.percent:.1f}% used"
-    else:
-        return "ok"
-
-
-def check_disk() -> str:
-    """
-    Check disk usage.
-
-    Returns:
-        "ok" if disk usage is acceptable, warning otherwise
-    """
-    disk = psutil.disk_usage('/')
-    if disk.percent > 90:
-        return f"critical: {disk.percent:.1f}% used"
-    elif disk.percent > 75:
-        return f"warning: {disk.percent:.1f}% used"
-    else:
-        return "ok"
-
-
-def format_uptime(seconds: float) -> str:
-    """
-    Format uptime in human-readable format.
-
-    Args:
-        seconds: Uptime in seconds
-
-    Returns:
-        Formatted uptime string
-
-    Example:
-        >>> format_uptime(3665)
-        '1h 1m 5s'
-    """
-    days = int(seconds // 86400)
-    hours = int((seconds % 86400) // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-
-    parts = []
-    if days > 0:
-        parts.append(f"{days}d")
-    if hours > 0:
-        parts.append(f"{hours}h")
-    if minutes > 0:
-        parts.append(f"{minutes}m")
-    if secs > 0 or not parts:
-        parts.append(f"{secs}s")
-
-    return " ".join(parts)
+    if psutil is not None:
+        process = psutil.Process()
+        details["process"] = {
+            "memory_rss_mb": round(process.memory_info().rss / 1024 / 1024, 1),
+            "cpu_percent": psutil.cpu_percent(interval=None),
+        }
+    return details

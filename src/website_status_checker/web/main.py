@@ -1,211 +1,173 @@
-#!/usr/bin/env python3
 """
-Website Status Checker - FastAPI Web GUI
+Website Status Checker web GUI (FastAPI).
 
-Main application entry point for the web interface.
+Run with ``wsc-web`` or ``uvicorn website_status_checker.web.main:app``.
+Job state is kept in memory: run a single process (one worker).
 """
 
-import logging
 import asyncio
-from fastapi import FastAPI, Request
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from website_status_checker.utils.logging_config import get_logger, setup_logging
+from website_status_checker.web.api import health, metrics, process, results, sse, stats, upload
 from website_status_checker.web.config import get_settings
 from website_status_checker.web.middleware import setup_rate_limiting
 from website_status_checker.web.middleware.logging import setup_request_logging
 from website_status_checker.web.middleware.metrics import setup_metrics
-from website_status_checker.web.services.file_handler import FileHandler
-from website_status_checker.utils.logging_config import setup_logging, get_logger
-from website_status_checker.utils.error_tracking import initialize_error_tracking
+from website_status_checker.web.middleware.security import SecurityHeadersMiddleware
+from website_status_checker.web.services import get_services
 
-# Get settings
 settings = get_settings()
-
-# Setup structured logging
 setup_logging(
     log_level=settings.log_level,
     log_format=settings.log_format,
-    log_file=settings.log_file if settings.log_file else None,
-    enable_console=True
+    log_file=settings.log_file or None,
+    enable_console=True,
 )
 logger = get_logger(__name__)
 
-# Initialize error tracking if enabled
-if settings.enable_error_tracking:
+if settings.sentry_dsn:
     try:
-        initialize_error_tracking(
-            enable_sentry=bool(settings.sentry_dsn),
-            sentry_dsn=settings.sentry_dsn if settings.sentry_dsn else None,
+        import sentry_sdk
+
+        sentry_sdk.init(
+            dsn=settings.sentry_dsn,
             environment=settings.sentry_environment or settings.env,
-            release=settings.app_version
+            release=settings.app_version,
         )
-        logger.info("Error tracking initialized")
-    except Exception as e:
-        logger.warning(f"Failed to initialize error tracking: {e}")
+        logger.info("Sentry error reporting enabled")
+    except ImportError:
+        logger.warning("SENTRY_DSN is set but sentry-sdk is not installed (pip install 'website-status-checker[sentry]')")
 
-# Validate production configuration
 if settings.is_production:
-    config_issues = settings.validate_production_config()
-    if config_issues:
-        logger.error("Production configuration issues detected:")
-        for issue in config_issues:
-            logger.error(f"  - {issue}")
-        if any("CRITICAL" in issue for issue in config_issues):
-            raise RuntimeError("Critical configuration issues must be fixed before production deployment")
+    for issue in settings.validate_production_config():
+        logger.warning(issue)
+    if any(issue.startswith("CRITICAL") for issue in settings.validate_production_config()):
+        raise RuntimeError("Critical configuration issues must be fixed before production deployment")
 
-# Create FastAPI app
+BASE_DIR = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+async def cleanup_expired_jobs() -> None:
+    """Delete jobs and files older than JOB_RETENTION_HOURS, every 10 minutes."""
+    services = get_services()
+    while True:
+        try:
+            await asyncio.sleep(600)
+            for job_id in services.jobs.expired_jobs(settings.job_retention_hours):
+                record = services.jobs.get_record(job_id)
+                services.files.delete_job_files(job_id, record.upload_path if record else None)
+                services.jobs.remove(job_id)
+            await asyncio.to_thread(services.files.cleanup_old_files, settings.job_retention_hours)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - keep the cleanup loop alive
+            logger.exception("Error while cleaning up old jobs")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info(f"Starting {settings.app_name} {settings.app_version} ({settings.env})")
+    logger.info(
+        f"Limits: {settings.max_urls_per_job} URLs/job, concurrency <= {settings.max_concurrency_per_job}, "
+        f"{settings.max_concurrent_jobs} concurrent jobs, uploads <= {settings.max_upload_size_mb}MB"
+    )
+    services = get_services()
+    services.files.ensure_directories()
+    cleanup = asyncio.create_task(cleanup_expired_jobs())
+    try:
+        yield
+    finally:
+        cleanup.cancel()
+        for task in services.jobs.running_tasks():
+            task.cancel()
+        await asyncio.gather(cleanup, *services.jobs.running_tasks(), return_exceptions=True)
+        logger.info("Shutting down")
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
-    description="High-performance website status validation with real-time monitoring",
-    docs_url="/api/docs" if not settings.is_production else None,  # Disable docs in production
-    redoc_url="/api/redoc" if not settings.is_production else None,
-    debug=settings.debug
+    description="Check the HTTP status of the websites listed in a CSV, Excel or text file.",
+    docs_url="/api/docs" if settings.docs_enabled else None,
+    redoc_url="/api/redoc" if settings.docs_enabled else None,
+    openapi_url="/openapi.json" if settings.docs_enabled else None,
+    debug=settings.debug,
+    lifespan=lifespan,
 )
 
-# Configure CORS with environment-based settings
-cors_config = settings.get_cors_config()
-app.add_middleware(
-    CORSMiddleware,
-    **cors_config
-)
-
-logger.info(f"CORS configured with allowed origins: {cors_config['allow_origins']}")
-
-# Setup rate limiting
+if settings.cors_origins:
+    app.add_middleware(CORSMiddleware, **settings.get_cors_config())
 setup_rate_limiting(app)
-
-# Setup request logging middleware
 setup_request_logging(
     app,
-    exclude_paths=["/health", "/health/live", "/health/ready", "/metrics", "/static"],
-    log_request_body=False,  # Don't log request bodies in production
-    log_response_body=False,  # Don't log response bodies
+    exclude_paths=["/health", "/metrics", "/static", "/api/sse"],
+    log_request_body=False,
+    log_response_body=False,
     enable_performance_logging=True,
-    slow_request_threshold_ms=1000
+    slow_request_threshold_ms=1000,
 )
-
-# Setup Prometheus metrics if enabled
 if settings.enable_metrics:
-    setup_metrics(
-        app,
-        app_name=settings.app_name,
-        app_version=settings.app_version,
-        environment=settings.env
-    )
-    logger.info("Prometheus metrics enabled")
+    setup_metrics(app, app_name=settings.app_name, app_version=settings.app_version, environment=settings.env)
+if settings.enable_security_headers:
+    app.add_middleware(SecurityHeadersMiddleware)
 
-# Add request size limit middleware
+
 @app.middleware("http")
 async def limit_upload_size(request: Request, call_next):
-    """Middleware to enforce upload size limits."""
-    if request.method == "POST" and "/upload" in request.url.path:
+    """Reject oversized uploads from their Content-Length before reading the body."""
+    if request.method == "POST" and request.url.path.startswith("/api/upload"):
         content_length = request.headers.get("content-length")
         if content_length:
-            content_length = int(content_length)
-            if content_length > settings.max_upload_size_bytes:
+            try:
+                too_large = int(content_length) > settings.max_upload_size_bytes + 64 * 1024
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header"})
+            if too_large:
                 return JSONResponse(
                     status_code=413,
-                    content={
-                        "detail": f"File too large. Maximum size is {settings.max_upload_size_mb}MB"
-                    }
+                    content={"detail": f"File too large. Maximum size is {settings.max_upload_size_mb}MB"},
                 )
-    response = await call_next(request)
-    return response
+    return await call_next(request)
 
-# Setup paths
-BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
-TEMPLATES_DIR = BASE_DIR / "templates"
 
-# Mount static files
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
-# Setup templates
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
-
-# Include API routers
-from website_status_checker.web.api import upload, process, results, stats, sse, health, metrics
-
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 app.include_router(health.router, tags=["health"])
 app.include_router(upload.router, prefix="/api/upload", tags=["upload"])
 app.include_router(process.router, prefix="/api/process", tags=["process"])
 app.include_router(results.router, prefix="/api/results", tags=["results"])
 app.include_router(stats.router, prefix="/api/stats", tags=["stats"])
 app.include_router(sse.router, prefix="/api/sse", tags=["sse"])
-
-# Include metrics router if enabled
 if settings.enable_metrics:
     app.include_router(metrics.router, tags=["metrics"])
 
 
-@app.get("/")
+@app.get("/", include_in_schema=False)
 async def index(request: Request):
-    """Render main page"""
-    return templates.TemplateResponse("index.html", {"request": request})
-
-
-@app.get("/health")
-async def health_check():
-    """Health check endpoint"""
-    return {
-        "status": "healthy",
-        "version": settings.app_version,
-        "environment": settings.env
-    }
-
-
-async def cleanup_old_files_task():
-    """Background task to periodically clean up old files."""
-    file_handler = FileHandler()
-
-    logger.info(f"File cleanup task started (retention: {settings.job_retention_hours} hours)")
-
-    while True:
-        try:
-            await asyncio.sleep(3600)  # Run every hour
-            logger.debug("Running file cleanup task...")
-            await file_handler.cleanup_old_files(max_age_hours=settings.job_retention_hours)
-            logger.debug("File cleanup task completed")
-        except asyncio.CancelledError:
-            logger.info("File cleanup task cancelled")
-            break
-        except Exception as e:
-            logger.error(f"Error in file cleanup task: {e}", exc_info=True)
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Application startup event"""
-    logger.info(f"Starting {settings.app_name} v{settings.app_version}")
-    logger.info(f"Environment: {settings.env}")
-    logger.info(f"Debug mode: {settings.debug}")
-    logger.info(f"SSL verification default: {settings.ssl_verify_default}")
-    logger.info(f"Rate limiting: {'enabled' if settings.rate_limit_enabled else 'disabled'}")
-    logger.info(f"Max upload size: {settings.max_upload_size_mb}MB")
-
-    # Start background file cleanup task
-    asyncio.create_task(cleanup_old_files_task())
-    logger.info("Background file cleanup task started")
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Application shutdown event"""
-    logger.info("Shutting down application")
-
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(
-        app,
-        host=settings.host,
-        port=settings.port,
-        reload=settings.reload,
-        log_level=settings.log_level.lower()
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "version": settings.app_version,
+            "docs_enabled": settings.docs_enabled,
+            "max_upload_mb": settings.max_upload_size_mb,
+            "max_urls": settings.max_urls_per_job,
+            "max_concurrency": settings.max_concurrency_per_job,
+            "max_timeout": settings.max_timeout_seconds,
+            "max_retries": settings.max_retries,
+        },
     )
+
+
+if __name__ == "__main__":  # pragma: no cover
+    from website_status_checker.web.server import main
+
+    raise SystemExit(main())

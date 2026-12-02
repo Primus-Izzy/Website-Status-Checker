@@ -15,7 +15,6 @@ import logging
 from typing import Callable
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.datastructures import Headers
 
 from website_status_checker.utils.logging_config import get_logger
 

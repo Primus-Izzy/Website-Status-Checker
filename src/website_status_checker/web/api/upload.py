@@ -1,89 +1,77 @@
-"""File Upload API Endpoint"""
+"""File upload endpoint."""
 
+import asyncio
 import logging
-from fastapi import APIRouter, UploadFile, File, HTTPException, Request
-from website_status_checker.web.services.file_handler import FileHandler
-from website_status_checker.web.services.job_manager import JobManager
-from website_status_checker.web.models.schemas import UploadResponse
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+
+from website_status_checker.core.batch import InputFileError
 from website_status_checker.web.config import get_settings
-from website_status_checker.web.middleware import upload_rate_limit, limiter
+from website_status_checker.web.middleware import limiter, upload_limit
+from website_status_checker.web.middleware import metrics
+from website_status_checker.web.models.schemas import UploadResponse
+from website_status_checker.web.services import get_services
+from website_status_checker.web.services.file_handler import ALLOWED_EXTENSIONS, UploadTooLarge
 
 router = APIRouter()
-file_handler = FileHandler()
-job_manager = JobManager()
-settings = get_settings()
 logger = logging.getLogger(__name__)
+
+# Browsers report CSV files inconsistently, so the extension and the parser
+# decide; the content type only screens out obvious mismatches.
+ALLOWED_CONTENT_TYPES = {
+    "text/csv", "application/csv", "text/x-csv", "application/x-csv", "text/comma-separated-values",
+    "text/plain", "application/vnd.ms-excel", "application/octet-stream", "",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
 
 
 @router.post("/", response_model=UploadResponse)
-@limiter.limit(f"{settings.rate_limit_uploads_per_minute}/minute")
-async def upload_file(request: Request, file: UploadFile = File(...)):
-    """
-    Upload a CSV or Excel file for processing.
+@limiter.limit(upload_limit)
+async def upload_file(request: Request, response: Response, file: UploadFile = File(...)):
+    """Upload a CSV, Excel or text file. Returns the job ID, row count and columns."""
+    settings = get_settings()
+    services = get_services()
+    filename = Path(file.filename or "").name
+    suffix = Path(filename).suffix.lower()
 
-    Args:
-        file: Uploaded file (CSV, XLSX, XLS)
+    if suffix not in ALLOWED_EXTENSIONS:
+        metrics.file_uploads_total.labels(status="rejected", file_type="other").inc()
+        raise HTTPException(status_code=400, detail=f"Invalid file extension. Allowed: {', '.join(ALLOWED_EXTENSIONS)}")
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in ALLOWED_CONTENT_TYPES:
+        metrics.file_uploads_total.labels(status="rejected", file_type=suffix[1:]).inc()
+        raise HTTPException(status_code=400, detail=f"Invalid file type: {content_type}")
+    if file.size is not None and file.size > settings.max_upload_size_bytes:
+        raise HTTPException(status_code=413, detail=f"File too large. Maximum size is {settings.max_upload_size_mb}MB")
 
-    Returns:
-        UploadResponse with job_id and file info
-
-    Raises:
-        HTTPException: If file validation fails
-    """
-    # Validate file size (if available from client)
-    if file.size and file.size > settings.max_upload_size_bytes:
-        logger.warning(f"Upload rejected: file too large ({file.size} bytes)")
+    logger.info(f"Processing upload: {filename} ({file.size or 0} bytes)")
+    try:
+        job_id, path, size = await services.files.save_upload(file, settings.max_upload_size_bytes)
+    except UploadTooLarge:
         raise HTTPException(
-            status_code=413,
-            detail=f"File too large. Maximum size is {settings.max_upload_size_mb}MB"
-        )
-
-    # Validate file type
-    allowed_types = [
-        'text/csv',
-        'application/vnd.ms-excel',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        'application/csv'
-    ]
-
-    if file.content_type not in allowed_types:
-        logger.warning(f"Upload rejected: invalid content type {file.content_type}")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid file type. Allowed: CSV, XLSX. Got: {file.content_type}"
-        )
-
-    # Validate file extension
-    allowed_extensions = ['.csv', '.xlsx', '.xls']
-    file_ext = file.filename.split('.')[-1].lower() if file.filename else ''
-    if f'.{file_ext}' not in allowed_extensions:
-        logger.warning(f"Upload rejected: invalid file extension .{file_ext}")
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid file extension. Allowed: {', '.join(allowed_extensions)}"
-        )
+            status_code=413, detail=f"File too large. Maximum size is {settings.max_upload_size_mb}MB"
+        ) from None
 
     try:
-        logger.info(f"Processing upload: {file.filename} ({file.size or 0} bytes)")
-
-        # Save file and get job ID
-        job_id, file_path, url_count = await file_handler.save_upload(file)
-
-        # Create job in job manager
-        await job_manager.create_job(job_id, url_count)
-
-        logger.info(f"Upload successful: job_id={job_id}, urls={url_count}")
-
-        return UploadResponse(
-            job_id=job_id,
-            filename=file.filename,
-            size=file.size or 0,
-            url_count=url_count
-        )
-
-    except Exception as e:
-        logger.error(f"Upload failed: {str(e)}", exc_info=True)
+        rows, columns, suggested = await asyncio.to_thread(services.files.inspect, path)
+    except InputFileError as exc:
+        path.unlink(missing_ok=True)
+        metrics.file_uploads_total.labels(status="rejected", file_type=suffix[1:]).inc()
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if rows == 0:
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="The file contains no rows")
+    if rows > settings.max_urls_per_job:
+        path.unlink(missing_ok=True)
         raise HTTPException(
-            status_code=500,
-            detail=f"Failed to process upload: {str(e)}"
+            status_code=413,
+            detail=f"The file has {rows:,} rows; this server accepts up to {settings.max_urls_per_job:,} per job",
         )
+
+    services.jobs.create_job(job_id, filename, path, rows)
+    metrics.file_uploads_total.labels(status="accepted", file_type=suffix[1:]).inc()
+    logger.info(f"Upload accepted: job_id={job_id}, rows={rows}")
+    return UploadResponse(
+        job_id=job_id, filename=filename, size=size, url_count=rows, columns=columns, suggested_column=suggested,
+    )

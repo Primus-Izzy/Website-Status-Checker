@@ -1,159 +1,113 @@
-"""
-Security Tests for File Upload Limits
+"""Upload limits and validation of the web GUI."""
 
-Tests to ensure file upload size limits prevent DoS attacks and resource exhaustion.
-"""
-
-import pytest
-from fastapi.testclient import TestClient
 from io import BytesIO
 
+import pandas as pd
+import pytest
+
 from website_status_checker.web.config import get_settings
+
+CSV = b"url\nhttps://example.com\n"
 
 
 @pytest.mark.security
 class TestFileUploadSizeLimits:
-    """Test file upload size limit enforcement."""
-
     def test_upload_limit_configured(self):
-        """Test that upload size limit is properly configured."""
         settings = get_settings()
-
-        assert settings.max_upload_size_mb > 0
-        assert settings.max_upload_size_mb <=200  # Reasonable max
+        assert 0 < settings.max_upload_size_mb <= 200
         assert settings.max_upload_size_bytes == settings.max_upload_size_mb * 1024 * 1024
 
     def test_upload_within_limit_succeeds(self, test_client):
-        """Test that files within size limit can be uploaded."""
-        settings = get_settings()
-
-        # Create a small CSV file (well under limit)
-        small_file = BytesIO(b"url\nhttps://example.com\n")
-        small_file.name = "test.csv"
-
-        response = test_client.post(
-            "/api/upload/",
-            files={"file": ("test.csv", small_file, "text/csv")}
-        )
-
-        # Should succeed (or fail for other reasons, but not size)
-        assert response.status_code != 413
+        """Regression: with rate limiting on, every upload failed with 500 (slowapi needed a Response argument)."""
+        response = test_client.post("/api/upload/", files={"file": ("test.csv", BytesIO(CSV), "text/csv")})
+        assert response.status_code == 200, response.text
+        assert response.json()["url_count"] == 1
+        assert "x-ratelimit-limit" in {k.lower() for k in response.headers}
 
     def test_upload_exceeds_limit_rejected(self, test_client):
-        """Test that files exceeding size limit are rejected."""
-        settings = get_settings()
-
-        # Create a file that's too large
-        # Note: In real test, we'd mock this to avoid creating huge files
-        large_size = settings.max_upload_size_bytes + 1024
-
+        large_size = get_settings().max_upload_size_bytes + 1024 * 1024
         response = test_client.post(
             "/api/upload/",
             files={"file": ("large.csv", b"x" * 1024, "text/csv")},
-            headers={"Content-Length": str(large_size)}
+            headers={"Content-Length": str(large_size)},
         )
-
-        assert response.status_code == 413  # Payload Too Large
+        assert response.status_code == 413
         assert "too large" in response.json()["detail"].lower()
 
-    def test_upload_size_logged(self, test_client, caplog):
-        """Test that upload attempts are logged."""
-        import logging
-        caplog.set_level(logging.INFO)
+    def test_oversized_body_without_honest_content_length(self, test_client, monkeypatch):
+        settings = get_settings()
+        monkeypatch.setattr(settings, "max_upload_size_mb", 1)
+        body = b"url\n" + b"https://example.com/" + b"a" * (2 * 1024 * 1024) + b"\n"
+        response = test_client.post("/api/upload/", files={"file": ("big.csv", body, "text/csv")})
+        assert response.status_code == 413
 
-        small_file = BytesIO(b"url\nhttps://example.com\n")
-        small_file.name = "test.csv"
-
-        test_client.post(
-            "/api/upload/",
-            files={"file": ("test.csv", small_file, "text/csv")}
+    def test_invalid_content_length_header(self, test_client):
+        response = test_client.post(
+            "/api/upload/", files={"file": ("a.csv", CSV, "text/csv")}, headers={"Content-Length": "abc"}
         )
+        assert response.status_code == 400
 
-        # Should log upload attempt
-        assert any("upload" in record.message.lower() for record in caplog.records)
+    def test_upload_is_logged(self, test_client, caplog):
+        caplog.set_level("INFO")
+        test_client.post("/api/upload/", files={"file": ("test.csv", BytesIO(CSV), "text/csv")})
+        assert any("upload" in record.getMessage().lower() for record in caplog.records)
 
 
 @pytest.mark.security
 class TestFileUploadValidation:
-    """Test file upload content type and extension validation."""
-
     def test_invalid_content_type_rejected(self, test_client):
-        """Test that invalid content types are rejected."""
-        # Try to upload an executable
-        exe_file = BytesIO(b"MZ\x90\x00")  # PE header
-        exe_file.name = "malware.exe"
-
         response = test_client.post(
-            "/api/upload/",
-            files={"file": ("malware.exe", exe_file, "application/x-msdownload")}
+            "/api/upload/", files={"file": ("malware.exe", BytesIO(b"MZ\x90\x00"), "application/x-msdownload")}
         )
-
         assert response.status_code == 400
         assert "invalid" in response.json()["detail"].lower()
 
     def test_invalid_extension_rejected(self, test_client):
-        """Test that invalid file extensions are rejected."""
-        # Try to upload with wrong extension
-        bad_file = BytesIO(b"url\ntest")
-        bad_file.name = "test.exe"
-
-        response = test_client.post(
-            "/api/upload/",
-            files={"file": ("test.exe", bad_file, "text/csv")}
-        )
-
+        response = test_client.post("/api/upload/", files={"file": ("test.exe", BytesIO(b"url\ntest"), "text/csv")})
         assert response.status_code == 400
 
-    @pytest.mark.parametrize("allowed_ext", [".csv", ".xlsx", ".xls"])
-    def test_allowed_extensions_accepted(self, test_client, allowed_ext):
-        """Test that allowed extensions are accepted."""
-        file_content = BytesIO(b"url\nhttps://example.com\n")
-        filename = f"test{allowed_ext}"
+    def test_csv_xlsx_and_txt_accepted(self, test_client, temp_dir):
+        xlsx = temp_dir / "sites.xlsx"
+        pd.DataFrame({"Website": ["https://example.com", "https://example.org"]}).to_excel(xlsx, index=False)
+        uploads = [
+            ("test.csv", CSV, "text/csv"),
+            ("test.txt", b"https://example.com\nhttps://example.org\n", "text/plain"),
+            ("sites.xlsx", xlsx.read_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ]
+        for name, content, content_type in uploads:
+            response = test_client.post("/api/upload/", files={"file": (name, content, content_type)})
+            assert response.status_code == 200, (name, response.text)
+        assert response.json()["columns"] == ["Website"]
+        assert response.json()["suggested_column"] == "Website"
 
-        content_types = {
-            ".csv": "text/csv",
-            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            ".xls": "application/vnd.ms-excel"
-        }
-
+    def test_corrupt_spreadsheet_rejected_with_reason(self, test_client):
         response = test_client.post(
-            "/api/upload/",
-            files={"file": (filename, file_content, content_types[allowed_ext])}
+            "/api/upload/", files={"file": ("broken.xlsx", CSV, "application/vnd.ms-excel")}
         )
+        assert response.status_code == 400
+        assert "could not read" in response.json()["detail"].lower()
 
-        # Should not fail due to extension/content type
-        assert response.status_code != 400 or "extension" not in response.json().get("detail", "").lower()
+    def test_empty_file_rejected(self, test_client):
+        response = test_client.post("/api/upload/", files={"file": ("empty.csv", b"url\n", "text/csv")})
+        assert response.status_code == 400
+        assert "no rows" in response.json()["detail"].lower()
 
 
 @pytest.mark.security
 class TestUploadDosProtection:
-    """Test protection against DoS attacks via uploads."""
-
     def test_multiple_large_uploads_prevented(self, test_client):
-        """Test that multiple large upload attempts are prevented."""
-        settings = get_settings()
-        large_size = settings.max_upload_size_bytes + 1024
-
-        # Try multiple large uploads
+        large_size = get_settings().max_upload_size_bytes + 1024 * 1024
         for _ in range(3):
             response = test_client.post(
                 "/api/upload/",
                 files={"file": ("large.csv", b"x" * 1024, "text/csv")},
-                headers={"Content-Length": str(large_size)}
+                headers={"Content-Length": str(large_size)},
             )
-
             assert response.status_code == 413
 
-    def test_upload_middleware_rejects_early(self, test_client):
-        """Test that middleware rejects oversized uploads before processing."""
-        settings = get_settings()
-        large_size = settings.max_upload_size_bytes + 1024
-
-        # Middleware should reject based on Content-Length header
-        response = test_client.post(
-            "/api/upload/",
-            files={"file": ("test.csv", b"data", "text/csv")},
-            headers={"Content-Length": str(large_size)}
-        )
-
+    def test_row_limit(self, test_client, monkeypatch):
+        monkeypatch.setattr(get_settings(), "max_urls_per_job", 3)
+        body = b"url\n" + b"".join(b"https://site%d.example.org\n" % i for i in range(4))
+        response = test_client.post("/api/upload/", files={"file": ("rows.csv", body, "text/csv")})
         assert response.status_code == 413
+        assert "up to 3" in response.json()["detail"]

@@ -1,12 +1,12 @@
 """
-GUI Configuration Module
+Web GUI settings, read from environment variables (and an optional .env file).
 
-Manages environment-based configuration for the web interface with
-security-focused defaults and validation.
+Every field can be set with an environment variable of the same name in
+upper case, e.g. ``MAX_URLS_PER_JOB=500``.
 """
 
-import secrets
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import List
 
@@ -19,201 +19,136 @@ _DEFAULT_DATA_DIR = Path(tempfile.gettempdir()) / "website-status-checker"
 
 
 class Settings(BaseSettings):
-    """
-    Application settings loaded from environment variables.
-
-    All settings can be overridden via environment variables.
-    For production deployment, set these in .env file or system environment.
-    """
+    """Settings for the web GUI."""
 
     # Environment
-    env: str = Field(default="development", description="Environment: development, staging, production")
+    env: str = Field(default="development", description="development, staging or production")
     debug: bool = Field(default=False, description="Enable debug mode")
 
     # Application
-    app_name: str = Field(default="Website Status Checker", description="Application name")
-    app_version: str = Field(default=__version__, description="Application version")
-    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32), description="Secret key for sessions")
+    app_name: str = Field(default="Website Status Checker")
+    app_version: str = Field(default=__version__)
 
-    # Server Configuration
-    host: str = Field(default="0.0.0.0", description="Server host")
-    port: int = Field(default=8000, description="Server port")
-    workers: int = Field(default=1, description="Number of worker processes")
-    reload: bool = Field(default=False, description="Enable auto-reload (development only)")
+    # Server (used by wsc-web; the app always runs in one process because job state is in memory)
+    host: str = Field(default="127.0.0.1", description="Bind address for wsc-web")
+    port: int = Field(default=8000, description="Port for wsc-web")
 
-    # CORS Configuration
-    allowed_origins: List[str] = Field(
-        default=["http://localhost:3000", "http://localhost:8000"],
-        description="Allowed CORS origins (comma-separated in env)"
+    # CORS: the bundled UI is same-origin and needs none. Only set this to call the API from other sites.
+    allowed_origins: str = Field(default="", description="Comma-separated CORS origins")
+
+    # Uploads and results
+    max_upload_size_mb: int = Field(default=100, ge=1)
+    upload_dir: str = Field(default=str(_DEFAULT_DATA_DIR / "uploads"))
+    export_dir: str = Field(default=str(_DEFAULT_DATA_DIR / "exports"))
+    job_retention_hours: float = Field(default=24, gt=0, description="Delete jobs and their files after this")
+
+    # Limits for each job (lower them for a public deployment)
+    max_urls_per_job: int = Field(default=100_000, ge=1, description="Reject uploads with more rows")
+    max_concurrency_per_job: int = Field(default=100, ge=1, description="Upper bound for the concurrency option")
+    max_timeout_seconds: int = Field(default=60, ge=1, description="Upper bound for the timeout option")
+    max_retries: int = Field(default=5, ge=0, description="Upper bound for the retry option")
+    max_concurrent_jobs: int = Field(default=10, ge=1, description="Jobs that may run at the same time")
+
+    # Rate limiting (per client IP)
+    rate_limit_enabled: bool = Field(default=True)
+    rate_limit_uploads_per_minute: int = Field(default=30, ge=1)
+    rate_limit_jobs_per_hour: int = Field(default=60, ge=1)
+    trusted_proxy_hops: int = Field(
+        default=0, ge=0,
+        description="Reverse proxies in front of the app. 0 uses the TCP peer address; "
+                    "N uses the N-th address from the right of X-Forwarded-For.",
     )
-    allow_credentials: bool = Field(default=True, description="Allow credentials in CORS")
 
-    # File Upload Configuration
-    max_upload_size_mb: int = Field(default=100, description="Maximum upload size in MB")
-    upload_dir: str = Field(default=str(_DEFAULT_DATA_DIR / "uploads"), description="Upload directory path")
-    export_dir: str = Field(default=str(_DEFAULT_DATA_DIR / "exports"), description="Export directory path")
-
-    # Rate Limiting
-    rate_limit_enabled: bool = Field(default=True, description="Enable rate limiting")
-    rate_limit_uploads_per_minute: int = Field(default=100, description="Upload requests per minute per IP")
-    rate_limit_requests_per_hour: int = Field(default=1000, description="Total requests per hour per IP")
-
-    # SSL/TLS Configuration
-    ssl_verify_default: bool = Field(default=True, description="Default SSL verification setting")
+    # TLS verification for checked sites
+    ssl_verify_default: bool = Field(default=True)
 
     # Logging
-    log_level: str = Field(default="INFO", description="Logging level")
-    log_format: str = Field(default="text", description="Log format: text or json")
-    log_file: str = Field(default="", description="Log file path (empty for stdout only)")
-
-    # Job Management
-    job_retention_hours: int = Field(default=24, description="Hours to retain completed jobs")
-    max_concurrent_jobs: int = Field(default=10, description="Maximum concurrent processing jobs")
+    log_level: str = Field(default="INFO")
+    log_format: str = Field(default="text")
+    log_file: str = Field(default="")
 
     # Monitoring
-    enable_metrics: bool = Field(default=True, description="Enable Prometheus metrics")
-    metrics_path: str = Field(default="/metrics", description="Metrics endpoint path")
+    enable_metrics: bool = Field(default=True, description="Serve Prometheus metrics at /metrics")
+    sentry_dsn: str = Field(default="", description="Send errors to Sentry (needs the sentry extra)")
+    sentry_environment: str = Field(default="")
 
-    # Error Tracking
-    enable_error_tracking: bool = Field(default=True, description="Enable error tracking")
-    sentry_dsn: str = Field(default="", description="Sentry DSN for error tracking")
-    sentry_environment: str = Field(default="", description="Sentry environment (defaults to env)")
-    sentry_traces_sample_rate: float = Field(default=0.1, description="Sentry traces sample rate")
+    # Security headers (Content-Security-Policy etc.)
+    enable_security_headers: bool = Field(default=True)
 
-    # Security Headers
-    enable_security_headers: bool = Field(default=True, description="Enable security headers")
-
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        case_sensitive=False,
-        extra="ignore"
-    )
-
-    @field_validator("allowed_origins", mode="before")
-    @classmethod
-    def parse_allowed_origins(cls, v):
-        """Parse allowed origins from string or list."""
-        if isinstance(v, str):
-            # Split comma-separated string
-            return [origin.strip() for origin in v.split(",") if origin.strip()]
-        return v
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore")
 
     @field_validator("env")
     @classmethod
-    def validate_env(cls, v):
-        """Validate environment value."""
-        allowed_envs = ["development", "staging", "production"]
-        if v not in allowed_envs:
-            raise ValueError(f"env must be one of: {allowed_envs}")
-        return v
+    def validate_env(cls, value):
+        allowed = ["development", "staging", "production"]
+        if value not in allowed:
+            raise ValueError(f"env must be one of: {allowed}")
+        return value
 
     @field_validator("log_level")
     @classmethod
-    def validate_log_level(cls, v):
-        """Validate log level."""
-        allowed_levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-        v_upper = v.upper()
-        if v_upper not in allowed_levels:
-            raise ValueError(f"log_level must be one of: {allowed_levels}")
-        return v_upper
+    def validate_log_level(cls, value):
+        allowed = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+        if value.upper() not in allowed:
+            raise ValueError(f"log_level must be one of: {allowed}")
+        return value.upper()
 
     @field_validator("log_format")
     @classmethod
-    def validate_log_format(cls, v):
-        """Validate log format."""
-        allowed_formats = ["text", "json"]
-        if v not in allowed_formats:
-            raise ValueError(f"log_format must be one of: {allowed_formats}")
-        return v
+    def validate_log_format(cls, value):
+        if value not in ("text", "json"):
+            raise ValueError("log_format must be 'text' or 'json'")
+        return value
+
+    @property
+    def cors_origins(self) -> List[str]:
+        return [origin.strip() for origin in self.allowed_origins.split(",") if origin.strip()]
 
     @property
     def is_production(self) -> bool:
-        """Check if running in production environment."""
         return self.env == "production"
 
     @property
     def is_development(self) -> bool:
-        """Check if running in development environment."""
         return self.env == "development"
 
     @property
+    def docs_enabled(self) -> bool:
+        return not self.is_production
+
+    @property
     def max_upload_size_bytes(self) -> int:
-        """Get max upload size in bytes."""
         return self.max_upload_size_mb * 1024 * 1024
 
     def get_cors_config(self) -> dict:
-        """
-        Get CORS configuration based on environment.
-
-        Returns:
-            Dictionary with CORS configuration
-        """
-        if self.is_production:
-            # Strict CORS in production
-            return {
-                "allow_origins": self.allowed_origins,
-                "allow_credentials": self.allow_credentials,
-                "allow_methods": ["GET", "POST", "PUT", "DELETE"],
-                "allow_headers": ["*"],
-                "max_age": 600,
-            }
-        else:
-            # More permissive in development
-            return {
-                "allow_origins": self.allowed_origins + ["http://localhost:*"],
-                "allow_credentials": self.allow_credentials,
-                "allow_methods": ["*"],
-                "allow_headers": ["*"],
-            }
+        return {
+            "allow_origins": self.cors_origins,
+            "allow_credentials": False,
+            "allow_methods": ["GET", "POST"],
+            "allow_headers": ["Content-Type"],
+            "max_age": 600,
+        }
 
     def validate_production_config(self) -> List[str]:
-        """
-        Validate configuration for production deployment.
-
-        Returns:
-            List of validation warnings/errors
-        """
-        issues = []
-
-        if self.is_production:
-            # Check for wildcard origins
-            if "*" in self.allowed_origins:
-                issues.append("CRITICAL: Wildcard '*' in allowed_origins is not allowed in production")
-
-            # Check for localhost in origins
-            localhost_origins = [o for o in self.allowed_origins if "localhost" in o]
-            if localhost_origins:
-                issues.append(f"WARNING: Localhost origins in production: {localhost_origins}")
-
-            # Check if debug is enabled
-            if self.debug:
-                issues.append("WARNING: Debug mode is enabled in production")
-
-            # Check if SSL verification is disabled
-            if not self.ssl_verify_default:
-                issues.append("WARNING: SSL verification is disabled by default")
-
-            # Check if default secret key is being used
-            if len(self.secret_key) < 32:
-                issues.append("CRITICAL: Secret key is too short (minimum 32 characters)")
-
-            # Check rate limiting
-            if not self.rate_limit_enabled:
-                issues.append("WARNING: Rate limiting is disabled")
-
+        """Warnings (and CRITICAL errors) for a production deployment."""
+        issues: List[str] = []
+        if not self.is_production:
+            return issues
+        if "*" in self.cors_origins:
+            issues.append("CRITICAL: Wildcard '*' in allowed_origins is not allowed in production")
+        localhost = [o for o in self.cors_origins if "localhost" in o]
+        if localhost:
+            issues.append(f"WARNING: Localhost origins in production: {localhost}")
+        if self.debug:
+            issues.append("WARNING: Debug mode is enabled in production")
+        if not self.ssl_verify_default:
+            issues.append("WARNING: SSL verification is disabled by default")
+        if not self.rate_limit_enabled:
+            issues.append("WARNING: Rate limiting is disabled")
         return issues
 
 
-# Global settings instance
-settings = Settings()
-
-
+@lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """
-    Get application settings instance.
-
-    Returns:
-        Settings instance
-    """
-    return settings
+    """Return the settings (read once per process)."""
+    return Settings()

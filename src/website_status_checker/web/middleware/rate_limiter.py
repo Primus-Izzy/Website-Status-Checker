@@ -1,95 +1,61 @@
 """
-Rate Limiting Middleware
+Per-client rate limiting (slowapi, in-memory storage).
 
-Implements request rate limiting to prevent abuse and protect server resources.
-Uses slowapi for FastAPI integration.
+The client is identified by IP address. ``X-Forwarded-For`` is only trusted
+when ``TRUSTED_PROXY_HOPS`` says how many reverse proxies sit in front of
+the app; the old code took the first address of that header, which any
+client can set, so the limits could be bypassed.
 """
 
 import logging
+
+from fastapi import Request
 from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from fastapi import Request, Response
-from typing import Callable
 
 from website_status_checker.web.config import get_settings
 
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 
-def get_identifier(request: Request) -> str:
-    """
-    Get rate limit identifier from request.
-
-    Uses IP address as the identifier, but could be extended to use
-    API keys, user IDs, etc.
-
-    Args:
-        request: FastAPI request object
-
-    Returns:
-        Identifier string for rate limiting
-    """
-    # Get client IP address
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        # Use first IP in chain (original client)
-        ip = forwarded.split(",")[0].strip()
-    else:
-        ip = get_remote_address(request)
-
-    logger.debug(f"Rate limit identifier: {ip}")
-    return ip
+def client_ip(request: Request) -> str:
+    """Return the client address, honouring TRUSTED_PROXY_HOPS."""
+    hops = get_settings().trusted_proxy_hops
+    if hops > 0:
+        forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",") if part.strip()]
+        if len(forwarded) >= hops:
+            return forwarded[-hops]
+    return request.client.host if request.client else "unknown"
 
 
-# Create limiter instance
 limiter = Limiter(
-    key_func=get_identifier,
-    default_limits=[],  # No default limits, set per-route
-    enabled=settings.rate_limit_enabled,
-    storage_uri="memory://",  # In-memory storage (use Redis for production)
-    strategy="fixed-window",  # Could also use "moving-window"
-    headers_enabled=True,  # Add rate limit info to response headers
+    key_func=client_ip,
+    default_limits=[],
+    enabled=get_settings().rate_limit_enabled,
+    storage_uri="memory://",
+    strategy="fixed-window",
+    headers_enabled=True,  # rate-limited endpoints take a `response: Response` argument for this
 )
 
 
-def setup_rate_limiting(app):
-    """
-    Setup rate limiting for FastAPI application.
+def upload_limit() -> str:
+    return f"{get_settings().rate_limit_uploads_per_minute}/minute"
 
-    Args:
-        app: FastAPI application instance
-    """
+
+def jobs_limit() -> str:
+    return f"{get_settings().rate_limit_jobs_per_hour}/hour"
+
+
+def setup_rate_limiting(app) -> None:
+    settings = get_settings()
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     if not settings.rate_limit_enabled:
         logger.warning("Rate limiting is DISABLED")
         return
-
-    # Add exception handler for rate limit exceeded
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-
-    # Add SlowAPI middleware
     app.add_middleware(SlowAPIMiddleware)
-
-    # Add limiter to app state
-    app.state.limiter = limiter
-
-    logger.info(f"Rate limiting enabled: {settings.rate_limit_uploads_per_minute} uploads/min, "
-                f"{settings.rate_limit_requests_per_hour} requests/hour")
-
-
-# Rate limit decorators for common patterns
-def upload_rate_limit():
-    """Rate limit decorator for upload endpoints."""
-    return limiter.limit(f"{settings.rate_limit_uploads_per_minute}/minute")
-
-
-def api_rate_limit():
-    """Rate limit decorator for general API endpoints."""
-    return limiter.limit(f"{settings.rate_limit_requests_per_hour}/hour")
-
-
-def strict_rate_limit():
-    """Strict rate limit for sensitive endpoints."""
-    return limiter.limit("10/minute")
+    logger.info(
+        f"Rate limiting enabled: {settings.rate_limit_uploads_per_minute} uploads/minute and "
+        f"{settings.rate_limit_jobs_per_hour} jobs/hour per client"
+    )

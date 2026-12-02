@@ -1,167 +1,96 @@
-"""Job Manager - Tracks and manages processing jobs"""
+"""In-memory registry of jobs and their progress."""
 
 import asyncio
-from typing import Dict, Optional
-from datetime import datetime
-from dataclasses import dataclass, field, asdict
 import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional
 
-from website_status_checker.web.models.schemas import JobStatus, JobProgress
+from website_status_checker.web.models.schemas import TERMINAL_STATUSES, JobProgress, JobStatus
+
+
+@dataclass
+class JobRecord:
+    progress: JobProgress
+    upload_path: Path
+    created: float = field(default_factory=time.time)
+    task: Optional["asyncio.Task[None]"] = None
+    cancel_requested: bool = False
+    version: int = 0  # bumped on every change, used by the SSE stream
 
 
 class JobManager:
     """
-    Manages all active processing jobs with progress tracking.
+    Tracks jobs for the lifetime of the process.
 
-    Provides thread-safe access to job status and progress information
-    for real-time updates via Server-Sent Events.
+    Job state is kept in memory, so the web app must run as a single process
+    (one uvicorn worker). Jobs and their files are removed after
+    ``JOB_RETENTION_HOURS``.
     """
 
-    def __init__(self):
-        self.jobs: Dict[str, JobProgress] = {}
-        self.progress_queues: Dict[str, asyncio.Queue] = {}
-        self._lock = asyncio.Lock()
+    def __init__(self) -> None:
+        self._jobs: Dict[str, JobRecord] = {}
 
-    async def create_job(self, job_id: str, total_urls: int) -> JobProgress:
-        """
-        Create a new job for tracking.
+    def create_job(self, job_id: str, filename: str, upload_path: Path, total_urls: int) -> JobProgress:
+        progress = JobProgress(
+            job_id=job_id,
+            status=JobStatus.PENDING,
+            filename=filename,
+            total_urls=total_urls,
+            start_time=datetime.now(),
+        )
+        self._jobs[job_id] = JobRecord(progress=progress, upload_path=upload_path)
+        return progress
 
-        Args:
-            job_id: Unique job identifier
-            total_urls: Total number of URLs to process
+    def get_record(self, job_id: str) -> Optional[JobRecord]:
+        return self._jobs.get(job_id)
 
-        Returns:
-            JobProgress object
-        """
-        async with self._lock:
-            job = JobProgress(
-                job_id=job_id,
-                status=JobStatus.PENDING,
-                total_urls=total_urls,
-                processed_urls=0,
-                active_count=0,
-                inactive_count=0,
-                error_count=0,
-                current_batch=0,
-                total_batches=0,
-                processing_rate=0.0,
-                eta_seconds=0.0,
-                start_time=datetime.now(),
-                errors=[]
-            )
-            self.jobs[job_id] = job
-            self.progress_queues[job_id] = asyncio.Queue()
-            return job
+    def get_job(self, job_id: str) -> Optional[JobProgress]:
+        record = self._jobs.get(job_id)
+        return record.progress if record else None
 
-    async def update_progress(
-        self,
-        job_id: str,
-        **kwargs
-    ) -> None:
-        """
-        Update job progress with new values.
+    def update(self, job_id: str, **fields) -> None:
+        record = self._jobs.get(job_id)
+        if record is None:
+            return
+        for key, value in fields.items():
+            setattr(record.progress, key, value)
+        if fields.get("status") in TERMINAL_STATUSES and record.progress.finished_time is None:
+            record.progress.finished_time = datetime.now()
+        record.version += 1
 
-        Args:
-            job_id: Job identifier
-            **kwargs: Fields to update (status, processed_urls, active_count, etc.)
-        """
-        async with self._lock:
-            if job_id not in self.jobs:
-                return
+    def add_error(self, job_id: str, message: str) -> None:
+        record = self._jobs.get(job_id)
+        if record is not None:
+            record.progress.errors.append(message)
+            record.version += 1
 
-            job = self.jobs[job_id]
+    def running_count(self) -> int:
+        return sum(1 for r in self._jobs.values() if r.progress.status is JobStatus.PROCESSING)
 
-            # Update fields
-            for key, value in kwargs.items():
-                if hasattr(job, key):
-                    setattr(job, key, value)
+    def request_cancel(self, job_id: str) -> bool:
+        record = self._jobs.get(job_id)
+        if record is None or record.progress.status is not JobStatus.PROCESSING:
+            return False
+        record.cancel_requested = True
+        record.version += 1
+        return True
 
-            # Calculate processing rate and ETA
-            if job.status == JobStatus.PROCESSING:
-                elapsed = (datetime.now() - job.start_time).total_seconds()
-                if elapsed > 0 and job.processed_urls > 0:
-                    job.processing_rate = job.processed_urls / elapsed
+    def expired_jobs(self, max_age_hours: float) -> List[str]:
+        """IDs of finished or never-started jobs older than ``max_age_hours``."""
+        cutoff = time.time() - max_age_hours * 3600
+        return [
+            job_id
+            for job_id, record in self._jobs.items()
+            if record.created < cutoff and record.progress.status is not JobStatus.PROCESSING
+        ]
 
-                    if job.processing_rate > 0:
-                        remaining = job.total_urls - job.processed_urls
-                        job.eta_seconds = remaining / job.processing_rate
+    def remove(self, job_id: str) -> None:
+        self._jobs.pop(job_id, None)
 
-            # Notify SSE listeners
-            try:
-                self.progress_queues[job_id].put_nowait(job)
-            except asyncio.QueueFull:
-                pass  # Queue full, skip this update
+    def running_tasks(self) -> List["asyncio.Task[None]"]:
+        return [r.task for r in self._jobs.values() if r.task is not None and not r.task.done()]
 
-    async def get_progress(self, job_id: str, timeout: float = 30.0) -> Optional[JobProgress]:
-        """
-        Get current progress for a job (blocking until update available).
-
-        Used by SSE endpoints to stream updates.
-
-        Args:
-            job_id: Job identifier
-            timeout: Maximum wait time in seconds
-
-        Returns:
-            JobProgress object or None if timeout
-        """
-        if job_id not in self.progress_queues:
-            return None
-
-        try:
-            job = await asyncio.wait_for(
-                self.progress_queues[job_id].get(),
-                timeout=timeout
-            )
-            return job
-        except asyncio.TimeoutError:
-            # Return current state on timeout
-            return self.jobs.get(job_id)
-
-    async def get_job(self, job_id: str) -> Optional[JobProgress]:
-        """
-        Get current job state (non-blocking).
-
-        Args:
-            job_id: Job identifier
-
-        Returns:
-            JobProgress object or None
-        """
-        return self.jobs.get(job_id)
-
-    async def add_error(self, job_id: str, error_message: str) -> None:
-        """
-        Add an error message to the job.
-
-        Args:
-            job_id: Job identifier
-            error_message: Error description
-        """
-        async with self._lock:
-            if job_id in self.jobs:
-                self.jobs[job_id].errors.append(error_message)
-
-    async def cleanup_job(self, job_id: str, keep_history: bool = True) -> None:
-        """
-        Clean up job resources.
-
-        Args:
-            job_id: Job identifier
-            keep_history: If True, keep job data but remove queue
-        """
-        async with self._lock:
-            if job_id in self.progress_queues:
-                del self.progress_queues[job_id]
-
-            if not keep_history and job_id in self.jobs:
-                del self.jobs[job_id]
-
-    def list_jobs(self) -> Dict[str, JobProgress]:
-        """
-        Get all current jobs.
-
-        Returns:
-            Dictionary of job_id -> JobProgress
-        """
-        return self.jobs.copy()
+    def __len__(self) -> int:
+        return len(self._jobs)

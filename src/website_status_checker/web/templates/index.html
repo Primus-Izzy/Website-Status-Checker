@@ -1,209 +1,153 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="px-4 py-8">
-    <!-- Header -->
-    <div class="text-center mb-8">
-        <h2 class="text-3xl font-bold text-gray-900 mb-2">
-            Check Website Status at Scale
-        </h2>
-        <p class="text-gray-600">
-            Upload a CSV or Excel file with URLs to check their status in real-time
-        </p>
-    </div>
-
-    <!-- Upload Section -->
-    <div id="upload-section" class="max-w-2xl mx-auto">
-        <div id="drop-zone"
-             class="border-4 border-dashed border-gray-300 rounded-lg p-12 text-center cursor-pointer hover:border-blue-500 transition-colors">
-            <svg class="mx-auto h-16 w-16 text-gray-400 mb-4" stroke="currentColor" fill="none" viewBox="0 0 48 48">
-                <path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <p class="text-lg text-gray-700 mb-2">
-                Drag and drop your file here, or
-                <label for="file-input" class="text-blue-600 hover:text-blue-500 cursor-pointer font-medium">
-                    browse
-                </label>
-            </p>
-            <p class="text-sm text-gray-500">
-                Supports CSV, XLSX files (max 100MB)
-            </p>
-            <input id="file-input" type="file" class="hidden" accept=".csv,.xlsx,.xls">
-        </div>
-
-        <!-- Upload Progress -->
-        <div id="upload-progress" class="mt-6 hidden">
-            <div class="flex justify-between text-sm text-gray-600 mb-2">
-                <span>Uploading...</span>
-                <span id="upload-percent">0%</span>
-            </div>
-            <div class="w-full bg-gray-200 rounded-full h-3">
-                <div id="upload-bar" class="bg-blue-600 h-3 rounded-full transition-all" style="width: 0%"></div>
-            </div>
-        </div>
-
-        <!-- File Info -->
-        <div id="file-info" class="mt-6 hidden">
-            <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <div class="flex items-center justify-between">
-                    <div>
-                        <p class="text-sm font-medium text-blue-900">File uploaded successfully!</p>
-                        <p class="text-sm text-blue-700 mt-1">
-                            <span id="file-name"></span> - <span id="url-count"></span> URLs found
-                        </p>
-                    </div>
-                    <button id="configure-btn" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition">
-                        Configure & Start
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Configuration Section -->
-    <div id="config-section" class="max-w-2xl mx-auto mt-8 hidden">
-        <div class="bg-white shadow rounded-lg p-6">
-            <h3 class="text-lg font-medium text-gray-900 mb-4">Processing Configuration</h3>
-
-            <div class="grid grid-cols-2 gap-4">
-                <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-2">Batch Size</label>
-                    <input type="number" id="batch-size" value="1000" min="100" max="10000" class="w-full px-3 py-2 border border-gray-300 rounded-md">
-                </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-2">Concurrent Requests</label>
-                    <input type="number" id="concurrent" value="100" min="10" max="1000" class="w-full px-3 py-2 border border-gray-300 rounded-md">
-                </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-2">Timeout (seconds)</label>
-                    <input type="number" id="timeout" value="10" min="1" max="60" class="w-full px-3 py-2 border border-gray-300 rounded-md">
-                </div>
-                <div>
-                    <label class="block text-sm font-medium text-gray-700 mb-2">URL Column Name</label>
-                    <input type="text" id="url-column" value="url" class="w-full px-3 py-2 border border-gray-300 rounded-md">
-                </div>
-            </div>
-
-            <div class="mt-4 space-y-2">
-                <label class="flex items-center">
-                    <input type="checkbox" id="include-inactive" checked class="mr-2">
-                    <span class="text-sm text-gray-700">Include inactive websites in results</span>
-                </label>
-                <label class="flex items-center">
-                    <input type="checkbox" id="include-errors" class="mr-2">
-                    <span class="text-sm text-gray-700">Include error websites in results</span>
-                </label>
-            </div>
-
-            <button id="start-processing-btn" class="mt-6 w-full bg-blue-600 text-white py-3 rounded-md hover:bg-blue-700 transition font-medium">
-                Start Processing
-            </button>
-        </div>
-    </div>
-
-    <!-- Processing Section -->
-    <div id="processing-section" class="mt-8 hidden">
-        <div class="bg-white shadow rounded-lg p-6">
-            <h3 class="text-lg font-medium text-gray-900 mb-4">Processing Status</h3>
-
-            <!-- Progress Bar -->
-            <div class="mb-6">
-                <div class="flex justify-between text-sm text-gray-600 mb-2">
-                    <span id="progress-text">Processing...</span>
-                    <span id="progress-percent">0%</span>
-                </div>
-                <div class="w-full bg-gray-200 rounded-full h-4">
-                    <div id="progress-bar" class="bg-green-600 h-4 rounded-full transition-all" style="width: 0%"></div>
-                </div>
-            </div>
-
-            <!-- Stats Cards -->
-            <div class="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
-                <div class="bg-green-50 p-4 rounded-lg">
-                    <p class="text-sm text-green-600 font-medium">Active</p>
-                    <p id="stat-active" class="text-2xl font-bold text-green-900">0</p>
-                </div>
-                <div class="bg-orange-50 p-4 rounded-lg">
-                    <p class="text-sm text-orange-600 font-medium">Inactive</p>
-                    <p id="stat-inactive" class="text-2xl font-bold text-orange-900">0</p>
-                </div>
-                <div class="bg-red-50 p-4 rounded-lg">
-                    <p class="text-sm text-red-600 font-medium">Errors</p>
-                    <p id="stat-errors" class="text-2xl font-bold text-red-900">0</p>
-                </div>
-                <div class="bg-blue-50 p-4 rounded-lg">
-                    <p class="text-sm text-blue-600 font-medium">Rate</p>
-                    <p id="stat-rate" class="text-2xl font-bold text-blue-900">0/s</p>
-                </div>
-                <div class="bg-purple-50 p-4 rounded-lg">
-                    <p class="text-sm text-purple-600 font-medium">ETA</p>
-                    <p id="stat-eta" class="text-2xl font-bold text-purple-900">--:--</p>
-                </div>
-            </div>
-
-            <!-- Charts -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                    <h4 class="text-sm font-medium text-gray-700 mb-3">Status Distribution</h4>
-                    <canvas id="status-chart"></canvas>
-                </div>
-                <div>
-                    <h4 class="text-sm font-medium text-gray-700 mb-3">Processing Rate</h4>
-                    <canvas id="rate-chart"></canvas>
-                </div>
-            </div>
-        </div>
-
-        <!-- Results Section -->
-        <div id="results-section" class="mt-8 hidden">
-            <div class="bg-white shadow rounded-lg p-6">
-                <div class="flex justify-between items-center mb-4">
-                    <h3 class="text-lg font-medium text-gray-900">Results</h3>
-                    <button id="export-btn" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition">
-                        Export Results
-                    </button>
-                </div>
-
-                <!-- Filter Buttons -->
-                <div class="flex space-x-2 mb-4">
-                    <button class="filter-btn active px-4 py-2 rounded-md bg-blue-100 text-blue-700" data-filter="">All</button>
-                    <button class="filter-btn px-4 py-2 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200" data-filter="active">Active</button>
-                    <button class="filter-btn px-4 py-2 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200" data-filter="inactive">Inactive</button>
-                    <button class="filter-btn px-4 py-2 rounded-md bg-gray-100 text-gray-700 hover:bg-gray-200" data-filter="error">Errors</button>
-                </div>
-
-                <!-- Results Table -->
-                <div class="overflow-x-auto">
-                    <table class="min-w-full divide-y divide-gray-200">
-                        <thead class="bg-gray-50">
-                            <tr>
-                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">URL</th>
-                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Code</th>
-                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Response Time</th>
-                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Message</th>
-                            </tr>
-                        </thead>
-                        <tbody id="results-tbody" class="bg-white divide-y divide-gray-200">
-                            <!-- Results will be inserted here -->
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- Pagination -->
-                <div id="pagination" class="mt-4 flex justify-center space-x-2">
-                    <!-- Pagination buttons will be inserted here -->
-                </div>
-            </div>
-        </div>
-    </div>
+<div class="intro">
+    <h1>Check website status in bulk</h1>
+    <p class="muted">Upload a CSV, Excel or text file of URLs and see which sites respond.</p>
 </div>
+
+<div id="error-banner" class="alert alert-error narrow hidden" role="alert">
+    <p id="error-text" class="break"></p>
+    <button id="error-close" type="button" aria-label="Dismiss">&times;</button>
+</div>
+
+<!-- 1. Upload -->
+<section id="upload-section" class="narrow">
+    <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="Choose a file to upload">
+        <svg stroke="currentColor" fill="none" viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <p class="lead">Drop a file here or <span class="accent">browse</span></p>
+        <p class="small muted">CSV, XLSX, XLS or TXT &middot; up to {{ max_upload_mb }} MB and {{ "{:,}".format(max_urls) }} rows</p>
+        <input id="file-input" type="file" class="hidden" accept=".csv,.xlsx,.xls,.txt">
+    </div>
+    <p id="upload-status" class="status-line hidden" aria-live="polite">Uploading&hellip;</p>
+</section>
+
+<!-- 2. Settings -->
+<section id="config-section" class="narrow section hidden">
+    <div class="card">
+        <div class="card-header">
+            <h2>Settings</h2>
+            <p class="small muted"><span id="file-name" class="break"></span> &middot; <span id="url-count"></span> rows</p>
+        </div>
+        <div class="form-grid">
+            <div id="url-column-field" class="field wide">
+                <label for="url-column">Column with the URLs</label>
+                <select id="url-column"></select>
+            </div>
+            <div class="field">
+                <label for="concurrent">Simultaneous requests</label>
+                <input type="number" id="concurrent" value="{{ [50, max_concurrency]|min }}" min="1" max="{{ max_concurrency }}">
+            </div>
+            <div class="field">
+                <label for="timeout">Timeout per URL (seconds)</label>
+                <input type="number" id="timeout" value="{{ [10, max_timeout]|min }}" min="1" max="{{ max_timeout }}">
+            </div>
+            <div class="field">
+                <label for="retry-count">Retries</label>
+                <input type="number" id="retry-count" value="{{ [1, max_retries]|min }}" min="0" max="{{ max_retries }}">
+            </div>
+            <div class="field">
+                <label for="batch-size">Batch size</label>
+                <input type="number" id="batch-size" value="500" min="1" max="10000">
+            </div>
+        </div>
+        <div class="actions">
+            <button id="start-btn" type="button" class="btn btn-primary btn-large">Start checking</button>
+            <button id="change-file-btn" type="button" class="btn btn-secondary">Choose another file</button>
+        </div>
+    </div>
+</section>
+
+<!-- 3. Progress -->
+<section id="processing-section" class="section hidden">
+    <div class="card">
+        <div class="card-header">
+            <h2>Progress <span id="job-status" class="badge badge-processing">processing</span></h2>
+            <button id="cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+        </div>
+        <div class="progress-labels">
+            <span id="progress-text" aria-live="polite">Starting&hellip;</span>
+            <span id="progress-percent">0%</span>
+        </div>
+        <div id="progress-track" class="progress-track" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="progress-bar" class="progress-bar"></div>
+        </div>
+        <div class="stats">
+            <div class="stat stat-active"><p>Active</p><p id="stat-active">0</p></div>
+            <div class="stat stat-inactive"><p>Inactive</p><p id="stat-inactive">0</p></div>
+            <div class="stat stat-errors"><p>Errors</p><p id="stat-errors">0</p></div>
+            <div class="stat stat-rate"><p>Rate</p><p id="stat-rate">0/s</p></div>
+            <div class="stat stat-eta"><p>Time left</p><p id="stat-eta">--:--</p></div>
+        </div>
+        <div class="charts">
+            <div class="chart">
+                <h3>Status distribution</h3>
+                <svg id="status-chart" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="Share of active, inactive and failed URLs"></svg>
+                <div class="legend">
+                    <span style="--swatch: var(--green)">Active <b id="legend-active">0%</b></span>
+                    <span style="--swatch: var(--orange)">Inactive <b id="legend-inactive">0%</b></span>
+                    <span style="--swatch: var(--red)">Errors <b id="legend-errors">0%</b></span>
+                </div>
+            </div>
+            <div class="chart">
+                <h3>URLs per second</h3>
+                <svg id="rate-chart" viewBox="0 0 300 80" preserveAspectRatio="none" role="img" aria-label="Processing rate over time"></svg>
+                <div class="legend"><span style="--swatch: var(--primary)">Current <b id="legend-rate">0/s</b></span></div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- 4. Results -->
+<section id="results-section" class="section hidden">
+    <div class="card">
+        <div class="card-header">
+            <h2>Results</h2>
+            <div class="toolbar" aria-label="Download results">
+                <a id="export-csv" class="btn btn-primary" href="#" download>Download CSV</a>
+                <a id="export-json" class="btn btn-secondary" href="#" download>JSON</a>
+                <a id="export-xlsx" class="btn btn-secondary" href="#" download>Excel</a>
+            </div>
+        </div>
+        <div class="toolbar filters" role="group" aria-label="Filter results">
+            <button type="button" class="btn btn-secondary filter-btn active" data-filter="" aria-pressed="true">All</button>
+            <button type="button" class="btn btn-secondary filter-btn" data-filter="active" aria-pressed="false">Active</button>
+            <button type="button" class="btn btn-secondary filter-btn" data-filter="inactive" aria-pressed="false">Inactive</button>
+            <button type="button" class="btn btn-secondary filter-btn" data-filter="errors" aria-pressed="false">Errors</button>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">URL</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Code</th>
+                        <th scope="col">Time</th>
+                        <th scope="col">Details</th>
+                    </tr>
+                </thead>
+                <tbody id="results-tbody"></tbody>
+            </table>
+        </div>
+        <p id="results-empty" class="empty hidden">No rows match this filter.</p>
+        <div class="pager">
+            <p id="results-summary" class="small muted"></p>
+            <div class="pager-buttons">
+                <button id="prev-page" type="button" class="btn btn-secondary">Previous</button>
+                <span id="page-info" class="small muted"></span>
+                <button id="next-page" type="button" class="btn btn-secondary">Next</button>
+            </div>
+        </div>
+        <div class="center">
+            <button id="new-check-btn" type="button" class="btn btn-secondary">Check another file</button>
+        </div>
+    </div>
+</section>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/app.js"></script>
-<script src="/static/js/uploader.js"></script>
-<script src="/static/js/progress.js"></script>
-<script src="/static/js/charts.js"></script>
-<script src="/static/js/results.js"></script>
+<script src="/static/js/charts.js?v={{ version }}" defer></script>
+<script src="/static/js/app.js?v={{ version }}" defer></script>
 {% endblock %}
