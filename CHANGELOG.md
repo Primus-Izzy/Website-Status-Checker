@@ -7,126 +7,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Planned Features
-- Webhook notifications for job completion
-- Scheduled recurring checks
-- Custom alerting rules
-- Multi-user support with roles
-- Machine learning-based website health scoring
+## [1.1.0] - 2026-12-02
 
-## [1.1.0] - 2025-12-31
-
-### 🚀 Production-Ready Release
-
-Major update transforming Website Status Checker into a production-ready, enterprise-grade application with full deployment infrastructure, security, and monitoring capabilities.
+This release makes the package installable from PyPI, fixes the checker,
+the batch processor and both GUIs, and removes features that did not work.
+An earlier, unreleased "1.1.0" entry in this file described API keys,
+PostgreSQL, Grafana dashboards and Kubernetes support; that work was never
+wired into the application and has been removed (see "Removed").
 
 ### Added
 
-#### Infrastructure & Deployment
-- **Docker Support**: Multi-stage Dockerfile for optimized production images
-- **Docker Compose**: Full stack deployment with PostgreSQL, Prometheus, and Grafana
-- **Environment Configuration**: Production and development environment templates (`.env.example`, `.env.production.example`)
-- **Database Migrations**: Alembic integration for automated schema version control
-- **Health Checks**: Kubernetes-ready health endpoints (`/health/live`, `/health/ready`)
-
-#### Security & Authentication
-- **API Key Authentication**: Secure key-based authentication system with database-backed keys
-- **Admin API**: Administrative endpoints for system management and API key creation
-- **Rate Limiting**: Configurable per-minute (100) and per-hour (1000) rate limits
-- **CORS Protection**: Strict configurable allowed origins (no wildcards in production)
-- **Security Headers**: HSTS, CSP, X-Frame-Options, X-Content-Type-Options
-- **SSL/TLS Verification**: Enabled by default with override options
-- **SSRF Protection**: Protection against Server-Side Request Forgery attacks
-- **File Upload Security**: Strict validation of file types, sizes, and content
-
-#### Monitoring & Observability
-- **Prometheus Metrics**: Comprehensive metrics at `/metrics` endpoint:
-  - HTTP request metrics (count, duration, status codes by endpoint)
-  - Job processing metrics (active, completed, failed)
-  - Database connection pool metrics
-  - System metrics (CPU, memory, disk usage)
-- **Health Endpoints**:
-  - `/health` - Basic health check
-  - `/health/detailed` - Full system metrics and diagnostics
-  - `/health/live` - Kubernetes liveness probe
-  - `/health/ready` - Kubernetes readiness probe
-- **Grafana Dashboards**: Auto-provisioned dashboards with key metrics visualization
-- **Structured Logging**: JSON format logging for aggregation and analysis
-- **Error Tracking**: Comprehensive error capture middleware (Sentry-ready)
-- **Request Logging**: Detailed request/response logging with filtering
-
-#### Database
-- **PostgreSQL Support**: Production-ready PostgreSQL with connection pooling
-- **SQLite Support**: Development and testing database
-- **ORM Models**: SQLAlchemy models for Jobs, URLCheckResults, and APIKeys
-- **Migrations**: Two Alembic migrations for initial schema and API keys
-- **Data Retention**: Configurable automatic cleanup (default: 24 hours)
-- **Connection Pooling**: Optimized database connection management
-
-#### Web GUI Enhancements
-- **Real-time Progress**: Server-Sent Events (SSE) for live job updates
-- **Job Management**: Complete CRUD operations for batch checking jobs
-- **Export Functionality**: Download results in CSV, JSON, or Excel formats
-- **Admin Dashboard**: System status, metrics, and API key management
-- **File Upload**: Secure batch file processing with progress tracking
-
-#### CI/CD Pipeline
-- **GitHub Actions Workflows**:
-  - `ci.yml` - Automated testing across Python 3.9-3.12
-  - `tests.yml` - Comprehensive test suite execution
-  - `release.yml` - Automated releases and Docker image publishing
-- **Code Quality**: Black, isort, flake8, mypy checks
-- **Security Scanning**: Bandit (code), Safety (dependencies), Trivy (Docker images)
-- **Multi-platform Builds**: Linux amd64 and arm64 Docker images
-
-#### Operations Scripts
-- **backup.sh/bat**: PostgreSQL database backup with automatic compression
-- **restore.sh**: Database restoration from backup files
-- **health_check.sh/bat**: Comprehensive health verification script
-- **cleanup.sh**: Automated cleanup of old files and database records
-- **create_api_key.py**: Command-line API key creation and management
-- **Cross-platform**: Both Unix shell scripts and Windows batch files
-
-#### Documentation
-- **PRODUCTION_READY.md**: Complete production readiness report and go-live checklist
-- **DOCKER_README.md**: 5-minute deployment quick start guide
-- **docs/DEPLOYMENT.md**: Comprehensive deployment guide (Docker, manual, Kubernetes)
-- **docs/METRICS.md**: Metrics collection and monitoring guide
-- **docs/LOGGING.md**: Logging configuration and best practices
-- **docs/ERROR_TRACKING.md**: Error handling patterns and Sentry integration
-- **docs/IMPLEMENTATION_STATUS.md**: Feature implementation status tracking
-- **scripts/README.md**: Complete operations and maintenance guide
-
-#### Testing
-- **Unit Tests**: Core functionality tests (`tests/unit/`)
-- **Integration Tests**: End-to-end API and database tests (`tests/integration/`)
-- **Security Tests**: SSRF, SSL verification, file upload security (`tests/security/`)
-- **Automated CI**: Full test suite runs on every push and pull request
-- **Coverage Reporting**: Code coverage tracking with Codecov integration
+- `pip install website-status-checker` works: the code is one
+  `website_status_checker` package with `website-status-checker`/`wsc`,
+  `wsc-web` and `wsc-desktop` entry points and `python -m website_status_checker`.
+  Extras: `web` (alias `gui`), `sentry`, `dev`.
+- Real resume: progress is saved next to the output after every batch and
+  `--resume` (or `process_file(resume=True)`) continues from it without
+  duplicating rows, even after a crash mid-batch.
+- `blocked_error` and `redirect_error` categories; `Retry-After` is honoured
+  for 429 and 503 responses; `--per-host` limit; `--version`; a progress line
+  on terminals; meaningful exit codes (0, 1, 2, 130).
+- SSRF protection that checks resolved addresses and redirect targets, with
+  an explicit `allow_private_networks` opt-in for library users.
+- Web GUI: shared job state, cancellation, per-job limits
+  (`MAX_URLS_PER_JOB`, `MAX_CONCURRENCY_PER_JOB`, `MAX_TIMEOUT_SECONDS`,
+  `MAX_RETRIES`), an enforced `MAX_CONCURRENT_JOBS`, a per-client job rate
+  limit, `TRUSTED_PROXY_HOPS`, security headers with a strict CSP, job expiry,
+  pagination, CSV/JSON/Excel downloads and a URL-column picker.
+- Desktop GUI: working Pause/Resume, URL-column drop-down, input validation.
+- A Docker image (`ghcr.io/primus-izzy/website-status-checker`), a Render
+  blueprint for a rate-limited demo, CI on Python 3.9-3.13 and a release
+  workflow with PyPI trusted publishing.
+- A test suite that needs no internet access, built around a local HTTP/HTTPS
+  fixture server (redirect chains and loops, 4xx/5xx, 429/503, slow
+  responses, resets, an untrusted certificate, large and non-HTML bodies,
+  IDN host names).
 
 ### Changed
-- **Configuration**: Migrated to centralized environment-based configuration
-- **Error Handling**: Enhanced with structured error tracking and middleware
-- **Logging**: Upgraded to structured JSON logging with configurable levels
-- **Database**: Migrated to PostgreSQL with Alembic migrations
-- **Authentication**: Added API key requirement for all endpoints
-- **File Storage**: Organized uploads and exports with automatic cleanup
+
+- Every input row now produces an output row (including invalid and empty
+  ones); `--active-only` filters. `--include-inactive`, `--include-errors`,
+  `--memory-efficient` and `--save-interval` are accepted but no longer do
+  anything.
+- Output files contain plain values (`active`, `http_error`) instead of
+  `StatusResult.ACTIVE` and `None`.
+- Any 2xx response counts as active (only 200 did).
+- URLs keep their port and query string; fragments and credentials are dropped.
+- Repeated URLs in a batch are requested once and every row gets the result.
+- JSON and Excel output is staged in a CSV and converted once at the end.
+- The CLI takes its defaults from `DEFAULT_*` environment variables and no
+  longer validates web-server settings.
+- The web GUI binds to 127.0.0.1 by default (`wsc-web`), stores data in the
+  system temp directory (`UPLOAD_DIR`/`EXPORT_DIR`), and uses no CDN assets.
+- Requires Python 3.9 or newer; dependency upper bounds were removed
+  (pandas 1.5 to 3.x, numpy 2, urllib3 2 now work). Unused dependencies
+  (click, numpy, urllib3, certifi, python-dotenv, pyyaml, psutil, validators,
+  tqdm, orjson, asyncio-throttle) are no longer installed.
+- Development status is "Beta".
 
 ### Fixed
-- **SSL Verification**: Proper handling and error reporting for SSL issues
-- **File Upload**: Secure validation preventing malicious file uploads
-- **Rate Limiting**: Implemented to prevent API abuse
-- **Memory Management**: Improved handling of large file processing
-- **Error Messages**: More descriptive and actionable error responses
+
+- The installed package could not be imported (it shipped top-level `cli`,
+  `core` and `utils` packages that imported `src.utils`).
+- URLs were rejected when a placeholder word appeared anywhere in them
+  (`finance.yahoo.com`, `nonexistent-site.com`, `mydomain.com`, `contest.com`).
+- `https://invalid..com`-style hosts passed validation.
+- Certificate errors were reported as connection errors and retried; DNS
+  errors were only detected from glibc's English message; connection resets
+  were reported as unknown errors.
+- Time spent waiting for a per-host connection counted against the timeout,
+  causing false timeouts when many URLs share a host.
+- Unsupported output extensions and missing URL columns were logged while
+  the run reported success with no results.
+- The CLI summary printed "Total URLs processed: 0" in memory-efficient mode.
+- A run whose first batch wrote nothing appended to the previous run's file.
+- `save_progress` referenced the non-existent `json.JSONEncodeError`.
+- `get_logger()` added a filter to the shared logger on every call.
+- Web GUI: starting an uploaded job always returned 404 (each router had its
+  own job manager); uploads failed with 500 while rate limiting was enabled;
+  statistics and filters were always empty; progress counts were per batch;
+  result data was inserted with `innerHTML` (stored XSS); the rate limiter
+  trusted a client-supplied `X-Forwarded-For`; `/api/process/jobs` exposed
+  every job ID; the page broke when the Tailwind or Chart.js CDNs were
+  unreachable; a 429 for "too many jobs" could carry `Retry-After: 3600`.
+- Desktop GUI: it crashed on start with Tk 9; opening a second file raised an
+  invalid state transition; cancelling the file dialog left it "Loading";
+  text and `.xls` input produced no results; inactive rows were coloured as
+  active; the Statistics tab always showed 0 URLs; the final "complete"
+  message could be dropped; worker threads called Tk directly.
+- Docker: the image could not start (packages installed for root, run as
+  another user) and ran four workers with in-memory job state.
+
+### Removed
+
+- The API-key and admin endpoints and the database layer (SQLAlchemy,
+  Alembic): the keys protected no endpoint, and an empty `admin_key`
+  authorised the admin API when `ADMIN_API_KEY` was unset.
+- Kubernetes manifests (multiple replicas cannot share in-memory jobs), the
+  Prometheus/Grafana stack (it queried metrics that did not exist) and the
+  PostgreSQL backup scripts.
+- `WebsiteStatusChecker(respect_robots=...)`, `save_progress()`,
+  `load_progress()` and `checked_urls`, which never worked as described.
+- `setup.py` and the `requirements*.txt` files (`pyproject.toml` is the
+  single source), the root-level smoke scripts, the committed result files
+  and about twenty status-report Markdown files.
 
 ### Security
-- All secrets moved to environment variables (never in code)
-- No credentials committed to repository
-- Comprehensive input validation on all endpoints
-- SQL injection protection via SQLAlchemy ORM
-- XSS protection via security headers
-- CSRF protection for state-changing operations
-- Regular dependency scanning in CI pipeline
+
+- SSRF: private, loopback, link-local, CGNAT and metadata addresses are
+  refused in URLs, DNS results and redirects (the old check matched
+  substrings, blocking `top10.com` while allowing `172.20.0.1`).
+- The web GUI escapes result data, sends a strict CSP and anti-framing
+  headers, validates job IDs and applies per-client rate limits correctly.
 
 ## [1.0.0] - 2025-01-26
 
@@ -337,29 +329,6 @@ python src/cli.py input.csv \
 - **2025-01-24**: Implemented comprehensive error handling and retry logic
 - **2025-01-25**: Added CLI interface and configuration system
 - **2025-01-26**: Final documentation, examples, and packaging for v1.0.0 release
-
-### Future Roadmap
-
-#### v1.1.0 (Planned - Q2 2025)
-- Robots.txt respect and parsing
-- JavaScript rendering support (headless browser integration)
-- Authentication support (basic auth, API keys)
-- Enhanced IPv6 support
-- Real-time dashboard (web interface)
-
-#### v1.2.0 (Planned - Q3 2025)
-- REST API server
-- Database integration (PostgreSQL, MySQL, SQLite)
-- Historical tracking and trend analysis
-- Machine learning-based health scoring
-- Advanced reporting and analytics
-
-#### v2.0.0 (Planned - Q4 2025)
-- Distributed processing support
-- Cloud deployment templates
-- Enterprise features and licensing
-- Advanced monitoring and alerting
-- Plugin system for extensions
 
 ---
 

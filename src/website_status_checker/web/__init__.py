@@ -1,8 +1,9 @@
 """
-Website Status Checker - Web GUI
+FastAPI web GUI for Website Status Checker (``wsc-web``).
 
-Modern web interface for website status checking with real-time progress tracking,
-interactive charts, and comprehensive results management.
+Requires the ``web`` extra: ``pip install "website-status-checker[web]"``.
 """
 
-__version__ = "1.0.0"
+from website_status_checker import __version__
+
+__all__ = ["__version__"]
