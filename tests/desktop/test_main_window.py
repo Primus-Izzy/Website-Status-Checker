@@ -33,10 +33,12 @@ def window(monkeypatch, temp_dir):
     win.shutdown()
     win.process_controller.wait(10)
     root.destroy()
-    # Collect Tk variables here; collected later in a worker thread they warn
-    # "main thread is not in main loop".
-    del win
-    gc.collect()
+    # Tk variables finalised later in another thread (e.g. a TestClient worker)
+    # warn "main thread is not in main loop"; detach them from the destroyed
+    # interpreter so their finalizer does nothing.
+    for obj in gc.get_objects():
+        if isinstance(obj, tk.Variable):
+            obj._tk = None
 
 
 def pump(window, condition, timeout=30):
