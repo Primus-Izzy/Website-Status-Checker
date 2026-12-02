@@ -6,9 +6,6 @@ without errors, providing a foundation for more comprehensive testing.
 """
 
 import pytest
-import sys
-import os
-from pathlib import Path
 
 try:
     from website_status_checker import (

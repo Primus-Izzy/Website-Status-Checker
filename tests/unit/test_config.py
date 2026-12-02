@@ -6,14 +6,11 @@ Tests for configuration loading, validation, and environment variable handling.
 
 import pytest
 import os
-from unittest.mock import patch
 
 from website_status_checker.config import (
     CheckerConfig,
-    BatchConfig,
     LoggingConfig,
     AppConfig,
-    get_app_config,
     load_env_file
 )
 

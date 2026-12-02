@@ -7,8 +7,6 @@ bypassed accidentally.
 
 import pytest
 import ssl
-import aiohttp
-from unittest.mock import patch, Mock
 
 from website_status_checker.core.checker import WebsiteStatusChecker
 from website_status_checker.config import CheckerConfig
@@ -54,7 +52,7 @@ class TestSSLVerificationEnforcement:
         import logging
         caplog.set_level(logging.WARNING)
 
-        checker = WebsiteStatusChecker(verify_ssl=False)
+        WebsiteStatusChecker(verify_ssl=False)
 
         # Check for security warning in logs
         assert any("SSL CERTIFICATE VERIFICATION DISABLED" in record.message
@@ -189,7 +187,7 @@ class TestSSLBypassPrevention:
         config = CheckerConfig()
 
         # Should propagate to checker
-        checker = WebsiteStatusChecker(verify_ssl=config.verify_ssl)
+        WebsiteStatusChecker(verify_ssl=config.verify_ssl)
 
         assert any("SSL" in record.message for record in caplog.records)
 
