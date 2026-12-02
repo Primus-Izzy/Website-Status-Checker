@@ -1,7 +1,10 @@
 """
-Desktop GUI for Website Status Checker.
+Tkinter desktop GUI for Website Status Checker (``wsc-desktop``).
 
-A standalone tkinter-based desktop application for checking website status.
+The widgets need Tkinter; the controllers, models and utilities do not,
+so they can be imported and tested on systems without a display.
 """
 
-__version__ = "1.0.0"
+from website_status_checker import __version__
+
+__all__ = ["__version__"]

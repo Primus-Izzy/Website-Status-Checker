@@ -2,7 +2,7 @@
 
 import tkinter as tk
 from tkinter import ttk
-from website_status_checker.desktop.resources.styles import COLORS, FONTS, SPACING
+from website_status_checker.desktop.resources.styles import COLORS, FONTS
 from website_status_checker.desktop.utils.formatters import format_time, format_rate, format_number
 
 

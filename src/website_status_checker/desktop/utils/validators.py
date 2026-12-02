@@ -113,7 +113,7 @@ def validate_file_path(file_path: str) -> Tuple[bool, Optional[str]]:
     if not path.is_file():
         return False, f"Path is not a file: {file_path}"
 
-    if not path.suffix.lower() in ['.csv', '.xlsx', '.xls', '.txt']:
+    if path.suffix.lower() not in ['.csv', '.xlsx', '.xls', '.txt']:
         return False, f"Unsupported file format: {path.suffix}"
 
     return True, None

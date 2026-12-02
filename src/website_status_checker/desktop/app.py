@@ -1,31 +1,31 @@
-"""Main application entry point for the desktop GUI."""
+"""Entry point of the desktop GUI (``wsc-desktop``)."""
 
 import sys
-import tkinter as tk
-from pathlib import Path
-
-from website_status_checker.desktop.main_window import MainWindow
 
 
-def main():
-    """Main entry point for the desktop application."""
+def main() -> int:
+    """Open the desktop window. Returns an exit code."""
     try:
-        # Create root window
-        root = tk.Tk()
-
-        # Create main window
-        app = MainWindow(root)
-
-        # Start event loop
-        root.mainloop()
-
-        return 0
-
-    except Exception as e:
-        print(f"Fatal error: {e}")
-        import traceback
-        traceback.print_exc()
+        import tkinter as tk
+    except ImportError:
+        print(
+            "The desktop GUI needs Tkinter, which this Python installation does not include.\n"
+            "On Debian/Ubuntu install it with: sudo apt install python3-tk\n"
+            "The command-line tool (website-status-checker) works without it.",
+            file=sys.stderr,
+        )
         return 1
+
+    from website_status_checker.desktop.main_window import MainWindow
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        print(f"Cannot open a window: {exc}\n(Is a display available?)", file=sys.stderr)
+        return 1
+    MainWindow(root)
+    root.mainloop()
+    return 0
 
 
 if __name__ == "__main__":

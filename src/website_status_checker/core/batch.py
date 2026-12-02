@@ -22,7 +22,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -136,6 +136,59 @@ def _resolve_column(columns: List[str], wanted: str) -> Optional[str]:
         if str(column).strip().lower() == folded:
             return column
     return None
+
+
+_URL_COLUMN_HINTS = ("url", "website", "web site", "site", "domain", "link", "homepage")
+
+
+def suggest_url_column(columns: List[str]) -> Optional[str]:
+    """Pick the column most likely to hold URLs (exact 'url' first, then name hints, then the first column)."""
+    if not columns:
+        return None
+    lowered = [str(c).strip().lower() for c in columns]
+    if "url" in lowered:
+        return columns[lowered.index("url")]
+    for hint in _URL_COLUMN_HINTS:
+        for column, name in zip(columns, lowered):
+            if hint in name:
+                return column
+    return columns[0]
+
+
+class InputInfo(NamedTuple):
+    rows: int
+    columns: List[str]  # empty for .txt files
+    suggested_column: Optional[str]
+
+
+def inspect_input_file(path: Path) -> InputInfo:
+    """
+    Read the header and count the rows of an input file.
+
+    Raises:
+        InputFileError: unsupported format, empty or unreadable file
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix not in SUPPORTED_INPUT_FORMATS:
+        raise InputFileError(
+            f"Unsupported input format '{suffix}'. Supported: {', '.join(SUPPORTED_INPUT_FORMATS)}"
+        )
+    try:
+        if suffix == ".csv":
+            header = pd.read_csv(path, nrows=0, encoding="utf-8-sig", encoding_errors="replace")
+            columns = [str(c) for c in header.columns]
+        elif suffix in (".xlsx", ".xls"):
+            columns = [str(c) for c in pd.read_excel(path, nrows=0).columns]
+        else:
+            columns = []
+    except pd.errors.EmptyDataError as exc:
+        raise InputFileError("The file is empty") from exc
+    except Exception as exc:
+        raise InputFileError(f"Could not read the file: {exc}") from exc
+    suggested = suggest_url_column(columns)
+    rows = BatchProcessor(BatchConfig()).count_input_rows(path, suggested or "url")
+    return InputInfo(rows=rows, columns=columns, suggested_column=suggested)
 
 
 def _cell_to_url(value: Any) -> str:

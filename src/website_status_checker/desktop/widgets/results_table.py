@@ -4,9 +4,14 @@ import tkinter as tk
 from tkinter import ttk
 from typing import List, Dict, Optional
 import webbrowser
+from website_status_checker.desktop.models.results import (  # noqa: F401  (re-exported)
+    STATUS_FILTERS,
+    matches_filter,
+    result_status,
+    result_to_values,
+    status_tag,
+)
 from website_status_checker.desktop.resources.styles import COLORS
-from website_status_checker.desktop.utils.formatters import format_response_time
-
 
 class ResultsTable(ttk.Frame):
     """Tab displaying results in a sortable, filterable table."""
@@ -22,7 +27,7 @@ class ResultsTable(ttk.Frame):
 
         # Variables
         self.filter_text_var = tk.StringVar()
-        self.filter_text_var.trace('w', lambda *args: self._apply_filters())
+        self.filter_text_var.trace_add('write', lambda *args: self._apply_filters())  # 'trace w' was removed in Tk 9
         self.status_filter_var = tk.StringVar(value="All")
         self.result_count_var = tk.StringVar(value="Showing 0 results")
 
@@ -69,7 +74,7 @@ class ResultsTable(ttk.Frame):
         self.tree.heading("status", text="Status", command=lambda: self._sort_by_column("status"))
         self.tree.heading("status_code", text="Status Code", command=lambda: self._sort_by_column("status_code"))
         self.tree.heading("response_time", text="Response Time", command=lambda: self._sort_by_column("response_time"))
-        self.tree.heading("error", text="Error Message", command=lambda: self._sort_by_column("error"))
+        self.tree.heading("error", text="Details", command=lambda: self._sort_by_column("error"))
         self.tree.heading("final_url", text="Final URL", command=lambda: self._sort_by_column("final_url"))
 
         self.tree.column("url", width=300, anchor=tk.W)
@@ -135,12 +140,13 @@ class ResultsTable(ttk.Frame):
         """Open selected URL in browser."""
         selection = self.tree.selection()
         if selection:
-            item = selection[0]
-            url = self.tree.item(item)['values'][0]
-            try:
-                webbrowser.open(url)
-            except Exception as e:
-                print(f"Error opening URL: {e}")
+            values = self.tree.item(selection[0])['values']
+            # Prefer the final URL; only ever hand http(s) URLs to the browser.
+            for candidate in (values[5], values[0]):
+                url = str(candidate)
+                if url.lower().startswith(("http://", "https://")):
+                    webbrowser.open(url)
+                    return
 
     def _sort_by_column(self, column: str):
         """Sort table by column."""
@@ -163,88 +169,34 @@ class ResultsTable(ttk.Frame):
         self._populate_tree()
 
     def _get_sort_key(self, result: Dict, col_index: int):
-        """Get sort key for a result."""
-        values = self._result_to_values(result)
-        value = values[col_index]
-
-        # Handle numeric columns
-        if col_index == 2:  # status_code
+        """Sort key: numbers for the code and time columns, lower-case text otherwise."""
+        if col_index == 2:
+            value = result_to_values(result)[2]
+            return value if isinstance(value, int) else 0
+        if col_index == 3:
             try:
-                return int(value) if value else 0
-            except:
-                return 0
-        elif col_index == 3:  # response_time
-            # Extract numeric value from formatted string
-            try:
-                if "ms" in str(value):
-                    return float(str(value).replace(" ms", ""))
-                elif "s" in str(value):
-                    return float(str(value).replace(" s", "")) * 1000
-                else:
-                    return 0
-            except:
-                return 0
-
-        return str(value).lower()
+                return float(result.get("response_time", 0) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        return str(result_to_values(result)[col_index]).lower()
 
     def _apply_filters(self):
-        """Apply text and status filters."""
-        filter_text = self.filter_text_var.get().lower()
+        """Apply the text and status filters."""
+        text = self.filter_text_var.get()
         status_filter = self.status_filter_var.get()
-
-        # Filter results
-        self.filtered_results = []
-        for result in self.all_results:
-            # Status filter
-            if status_filter != "All":
-                if result.get("status", "").lower() != status_filter.lower():
-                    continue
-
-            # Text filter (search in URL and error)
-            if filter_text:
-                url = result.get("url", "").lower()
-                error = result.get("error", "").lower()
-                if filter_text not in url and filter_text not in error:
-                    continue
-
-            self.filtered_results.append(result)
-
-        # Update display
+        self.filtered_results = [r for r in self.all_results if matches_filter(r, status_filter, text)]
         self._populate_tree()
         self._update_count()
 
     def _populate_tree(self):
-        """Populate tree with filtered results."""
-        # Clear existing items
+        """Show the filtered results."""
         for item in self.tree.get_children():
             self.tree.delete(item)
-
-        # Add filtered results
         for result in self.filtered_results:
-            values = self._result_to_values(result)
-            tag = self._get_tag_for_status(result.get("status", ""))
-            self.tree.insert('', tk.END, values=values, tags=(tag,))
+            self.tree.insert('', tk.END, values=result_to_values(result), tags=(status_tag(result_status(result)),))
 
     def _result_to_values(self, result: Dict) -> tuple:
-        """Convert result dict to tuple of values for display."""
-        return (
-            result.get("url", ""),
-            result.get("status", ""),
-            result.get("status_code", ""),
-            format_response_time(result.get("response_time", 0)),
-            result.get("error", ""),
-            result.get("final_url", result.get("url", ""))
-        )
-
-    def _get_tag_for_status(self, status: str) -> str:
-        """Get tag name for status."""
-        status_lower = status.lower()
-        if "active" in status_lower:
-            return "active"
-        elif "inactive" in status_lower:
-            return "inactive"
-        else:
-            return "error"
+        return result_to_values(result)
 
     def _update_count(self):
         """Update result count label."""

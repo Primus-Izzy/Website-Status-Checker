@@ -1,158 +1,97 @@
-"""File controller for handling file operations."""
+"""Choosing and inspecting the input file."""
 
 import threading
 from pathlib import Path
-from tkinter import filedialog, messagebox
-from typing import Optional, Callable, List
-import pandas as pd
+from typing import Callable, List, Optional, Tuple
+
+from website_status_checker.core.batch import InputFileError, inspect_input_file
+
+FILE_TYPES = [
+    ("All supported", "*.csv *.xlsx *.xls *.txt"),
+    ("CSV files", "*.csv"),
+    ("Excel files", "*.xlsx *.xls"),
+    ("Text files (one URL per line)", "*.txt"),
+]
+
+
+def default_output_path(input_file: Path) -> Path:
+    """
+    Where results go by default: next to the input, as CSV for CSV/text input
+    and as .xlsx for Excel input. (The old default kept the input extension,
+    so .txt and .xls inputs produced no results file at all.)
+    """
+    suffix = ".xlsx" if input_file.suffix.lower() in (".xlsx", ".xls") else ".csv"
+    return input_file.with_name(f"{input_file.stem}_results{suffix}")
 
 
 class FileController:
-    """Controller for file selection and validation."""
+    """Validates the chosen file and reads its columns and row count."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.current_file: Optional[Path] = None
         self.column_names: List[str] = []
+        self.suggested_column: Optional[str] = None
         self.total_rows: int = 0
 
-    def browse_file(
-        self,
-        on_success: Optional[Callable[[Path, List[str], int], None]] = None,
-        on_error: Optional[Callable[[str], None]] = None
-    ) -> Optional[Path]:
+    def load_file(self, file_path: Path) -> Tuple[List[str], int, Optional[str]]:
         """
-        Open file dialog and select a file.
+        Inspect ``file_path``. Returns (columns, row_count, suggested_url_column).
 
-        Args:
-            on_success: Callback for successful file selection (file_path, columns, row_count)
-            on_error: Callback for errors
-
-        Returns:
-            Selected file path or None
+        Raises:
+            InputFileError: missing, unsupported, empty or unreadable file
         """
-        filetypes = [
-            ("All Supported", "*.csv;*.xlsx;*.xls;*.txt"),
-            ("CSV files", "*.csv"),
-            ("Excel files", "*.xlsx;*.xls"),
-            ("Text files", "*.txt"),
-            ("All files", "*.*")
-        ]
-
-        filepath = filedialog.askopenfilename(
-            title="Select Input File",
-            filetypes=filetypes
-        )
-
-        if not filepath:
-            return None
-
-        file_path = Path(filepath)
-
-        # Validate in background thread
-        def validate_and_load():
-            try:
-                is_valid, error_msg = self.validate_file(file_path)
-                if not is_valid:
-                    if on_error:
-                        on_error(error_msg)
-                    return
-
-                # Extract metadata
-                columns, row_count = self.extract_file_metadata(file_path)
-
-                # Store current file info
-                self.current_file = file_path
-                self.column_names = columns
-                self.total_rows = row_count
-
-                # Call success callback
-                if on_success:
-                    on_success(file_path, columns, row_count)
-
-            except Exception as e:
-                if on_error:
-                    on_error(f"Error loading file: {str(e)}")
-
-        # Run validation in background thread
-        thread = threading.Thread(target=validate_and_load, daemon=True)
-        thread.start()
-
-        return file_path
-
-    def validate_file(self, file_path: Path) -> tuple[bool, Optional[str]]:
-        """
-        Validate file exists and is readable.
-
-        Args:
-            file_path: Path to file
-
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
-        if not file_path.exists():
-            return False, f"File not found: {file_path}"
-
+        file_path = Path(file_path)
         if not file_path.is_file():
-            return False, f"Path is not a file: {file_path}"
+            raise InputFileError(f"File not found: {file_path}")
+        info = inspect_input_file(file_path)
+        if info.rows == 0:
+            raise InputFileError("The file contains no rows")
+        self.current_file = file_path
+        self.column_names = info.columns
+        self.suggested_column = info.suggested_column
+        self.total_rows = info.rows
+        return info.columns, info.rows, info.suggested_column
 
-        if file_path.suffix.lower() not in ['.csv', '.xlsx', '.xls', '.txt']:
-            return False, f"Unsupported file format: {file_path.suffix}"
+    def load_file_async(
+        self,
+        file_path: Path,
+        on_success: Callable[[Path, List[str], int, Optional[str]], None],
+        on_error: Callable[[str], None],
+    ) -> threading.Thread:
+        """Inspect the file in a background thread (large Excel files take a while)."""
 
-        # Try to read the file to ensure it's valid
-        try:
-            if file_path.suffix.lower() == '.csv' or file_path.suffix.lower() == '.txt':
-                # Try reading first few rows
-                df = pd.read_csv(file_path, nrows=5)
+        def work() -> None:
+            try:
+                columns, rows, suggested = self.load_file(file_path)
+            except InputFileError as exc:
+                on_error(str(exc))
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                on_error(f"Error loading file: {exc}")
             else:
-                # Excel file
-                df = pd.read_excel(file_path, nrows=5)
+                on_success(Path(file_path), columns, rows, suggested)
 
-            if df.empty:
-                return False, "File is empty"
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        return thread
 
-        except Exception as e:
-            return False, f"Cannot read file: {str(e)}"
+    def ask_for_file(self, initial_dir: str = "") -> Optional[Path]:
+        """Show the file dialog. Returns None if the user cancels."""
+        from tkinter import filedialog
 
-        return True, None
-
-    def extract_file_metadata(self, file_path: Path) -> tuple[List[str], int]:
-        """
-        Extract column names and row count from file.
-
-        Args:
-            file_path: Path to file
-
-        Returns:
-            Tuple of (column_names, row_count)
-        """
-        try:
-            if file_path.suffix.lower() == '.csv' or file_path.suffix.lower() == '.txt':
-                # Read CSV
-                df = pd.read_csv(file_path)
-            else:
-                # Read Excel
-                df = pd.read_excel(file_path)
-
-            columns = df.columns.tolist()
-            row_count = len(df)
-
-            return columns, row_count
-
-        except Exception as e:
-            raise Exception(f"Error extracting file metadata: {str(e)}")
+        chosen = filedialog.askopenfilename(title="Select input file", filetypes=FILE_TYPES, initialdir=initial_dir or None)
+        return Path(chosen) if chosen else None
 
     def get_current_file(self) -> Optional[Path]:
-        """Get currently selected file."""
         return self.current_file
 
     def get_column_names(self) -> List[str]:
-        """Get column names from current file."""
         return self.column_names
 
     def get_total_rows(self) -> int:
-        """Get total number of rows in current file."""
         return self.total_rows
 
     def has_column(self, column_name: str) -> bool:
-        """Check if current file has a specific column."""
-        return column_name in self.column_names
+        if not self.column_names:  # text files have no columns
+            return True
+        wanted = column_name.strip().lower()
+        return any(c.strip().lower() == wanted for c in self.column_names)

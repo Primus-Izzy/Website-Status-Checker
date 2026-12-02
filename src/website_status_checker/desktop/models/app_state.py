@@ -69,25 +69,33 @@ class StateManager:
             True if transition is valid
         """
         # Define valid state transitions
+        # A new file can be loaded whenever no job is running or paused (the old
+        # table refused READY/COMPLETED/ERROR -> LOADING, so picking a second
+        # file raised an exception). A stopped job returns to READY with the
+        # file still loaded.
         valid_transitions = {
             AppState.IDLE: {AppState.LOADING, AppState.ERROR},
             AppState.LOADING: {AppState.READY, AppState.ERROR, AppState.IDLE},
-            AppState.READY: {AppState.PROCESSING, AppState.IDLE, AppState.ERROR},
-            AppState.PROCESSING: {AppState.PAUSED, AppState.COMPLETED, AppState.ERROR, AppState.IDLE},
-            AppState.PAUSED: {AppState.PROCESSING, AppState.IDLE, AppState.ERROR},
-            AppState.COMPLETED: {AppState.IDLE, AppState.READY},
-            AppState.ERROR: {AppState.IDLE},
+            AppState.READY: {AppState.PROCESSING, AppState.LOADING, AppState.IDLE, AppState.ERROR},
+            AppState.PROCESSING: {AppState.PAUSED, AppState.COMPLETED, AppState.READY, AppState.ERROR, AppState.IDLE},
+            AppState.PAUSED: {AppState.PROCESSING, AppState.READY, AppState.IDLE, AppState.ERROR},
+            AppState.COMPLETED: {AppState.LOADING, AppState.READY, AppState.PROCESSING, AppState.IDLE},
+            AppState.ERROR: {AppState.LOADING, AppState.READY, AppState.PROCESSING, AppState.IDLE},
         }
 
         return to_state in valid_transitions.get(from_state, set())
 
     def can_start_processing(self) -> bool:
-        """Check if processing can be started."""
-        return self._current_state == AppState.READY
+        """A loaded file can be (re)processed when nothing is running."""
+        return self._current_state in {AppState.READY, AppState.COMPLETED, AppState.ERROR}
 
     def can_pause_processing(self) -> bool:
         """Check if processing can be paused."""
         return self._current_state == AppState.PROCESSING
+
+    def can_load_file(self) -> bool:
+        """A new file can be chosen unless a job is running or paused."""
+        return self._current_state not in {AppState.PROCESSING, AppState.PAUSED}
 
     def can_resume_processing(self) -> bool:
         """Check if processing can be resumed."""

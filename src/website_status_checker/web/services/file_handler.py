@@ -7,15 +7,13 @@ import uuid
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-import pandas as pd
 from fastapi import UploadFile
 
-from website_status_checker.core.batch import BatchConfig, BatchProcessor, InputFileError
+from website_status_checker.core.batch import inspect_input_file
 from website_status_checker.web.config import get_settings
 
 ALLOWED_EXTENSIONS = (".csv", ".xlsx", ".xls", ".txt")
 _JOB_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-_URL_HINTS = ("url", "website", "web site", "site", "domain", "link", "homepage")
 
 
 class UploadTooLarge(Exception):
@@ -24,20 +22,6 @@ class UploadTooLarge(Exception):
 
 def is_valid_job_id(job_id: str) -> bool:
     return bool(_JOB_ID.match(job_id or ""))
-
-
-def suggest_url_column(columns: List[str]) -> Optional[str]:
-    """Pick the column most likely to hold URLs."""
-    if not columns:
-        return None
-    lowered = [c.strip().lower() for c in columns]
-    if "url" in lowered:
-        return columns[lowered.index("url")]
-    for hint in _URL_HINTS:
-        for column, name in zip(columns, lowered):
-            if hint in name:
-                return column
-    return columns[0]
 
 
 class FileHandler:
@@ -84,24 +68,8 @@ class FileHandler:
     @staticmethod
     def inspect(path: Path) -> Tuple[int, List[str], Optional[str]]:
         """Return (row_count, columns, suggested_url_column). Raises InputFileError."""
-        suffix = path.suffix.lower()
-        try:
-            if suffix == ".csv":
-                header = pd.read_csv(path, nrows=0, encoding="utf-8-sig", encoding_errors="replace")
-                columns = [str(c) for c in header.columns]
-            elif suffix in (".xlsx", ".xls"):
-                columns = [str(c) for c in pd.read_excel(path, nrows=0).columns]
-            else:
-                columns = []
-        except pd.errors.EmptyDataError as exc:
-            raise InputFileError("The file is empty") from exc
-        except InputFileError:
-            raise
-        except Exception as exc:
-            raise InputFileError(f"Could not read the file: {exc}") from exc
-        suggested = suggest_url_column(columns)
-        rows = BatchProcessor(BatchConfig()).count_input_rows(path, suggested or "url")
-        return rows, columns, suggested
+        info = inspect_input_file(path)
+        return info.rows, info.columns, info.suggested_column
 
     def results_path(self, job_id: str) -> Path:
         return self.export_dir / f"{job_id}_results.csv"

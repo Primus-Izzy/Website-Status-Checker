@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass, fields
 from typing import Optional
 
 
@@ -24,7 +24,7 @@ class DesktopConfig:
     last_timeout: int = 10
     last_retry_count: int = 2
     include_inactive: bool = True
-    include_errors: bool = False
+    include_errors: bool = True
     verify_ssl: bool = True
 
     # UI preferences
@@ -50,9 +50,10 @@ class DesktopConfig:
         config_file = cls.get_config_file()
         if config_file.exists():
             try:
-                with open(config_file, 'r') as f:
+                with open(config_file, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                return cls(**data)
+                known = {item.name for item in fields(cls)}
+                return cls(**{k: v for k, v in data.items() if k in known})
             except Exception as e:
                 print(f"Warning: Could not load config: {e}")
                 return cls()
@@ -62,7 +63,7 @@ class DesktopConfig:
         """Save configuration to file."""
         config_file = self.get_config_file()
         try:
-            with open(config_file, 'w') as f:
+            with open(config_file, 'w', encoding='utf-8') as f:
                 json.dump(asdict(self), f, indent=2)
         except Exception as e:
             print(f"Warning: Could not save config: {e}")

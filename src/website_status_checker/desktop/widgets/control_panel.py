@@ -3,7 +3,7 @@
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Optional
-from website_status_checker.desktop.resources.styles import COLORS, FONTS, SPACING, CONTROL_PANEL
+from website_status_checker.desktop.resources.styles import SPACING, CONTROL_PANEL
 
 
 class ControlPanel(ttk.Frame):
@@ -27,7 +27,7 @@ class ControlPanel(ttk.Frame):
         self.timeout_var = tk.IntVar(value=10)
         self.retry_var = tk.IntVar(value=2)
         self.include_inactive_var = tk.BooleanVar(value=True)
-        self.include_errors_var = tk.BooleanVar(value=False)
+        self.include_errors_var = tk.BooleanVar(value=True)
         self.verify_ssl_var = tk.BooleanVar(value=True)
 
         self._build_ui()
@@ -52,7 +52,8 @@ class ControlPanel(ttk.Frame):
         self.browse_button.pack(side=tk.LEFT, padx=(5, 0))
 
         ttk.Label(file_frame, text="URL Column:").pack(anchor=tk.W, pady=(10, 0))
-        self.url_column_entry = ttk.Entry(file_frame, textvariable=self.url_column_var)
+        # Editable drop-down: filled with the file's columns once a file is loaded.
+        self.url_column_entry = ttk.Combobox(file_frame, textvariable=self.url_column_var, values=[])
         self.url_column_entry.pack(fill=tk.X, pady=(5, 0))
 
         # Configuration section
@@ -243,5 +244,19 @@ class ControlPanel(ttk.Frame):
         self.export_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
 
     def set_pause_button_text(self, text: str):
-        """Set the pause button text (for Resume)."""
+        """Set the pause button text."""
         self.pause_button.configure(text=text)
+
+    def set_start_button_text(self, text: str):
+        """Set the start button text ("Start Processing" or "Resume")."""
+        self.start_button.configure(text=text)
+
+    def enable_browse_button(self, enabled: bool = True):
+        """Enable or disable choosing another file."""
+        self.browse_button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+
+    def set_columns(self, columns, suggested=None):
+        """Offer the file's columns in the URL column drop-down (text files have none)."""
+        self.url_column_entry.configure(values=list(columns))
+        if suggested:
+            self.url_column_var.set(suggested)

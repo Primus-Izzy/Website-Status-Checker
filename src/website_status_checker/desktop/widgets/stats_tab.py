@@ -3,7 +3,7 @@
 import tkinter as tk
 from tkinter import ttk, scrolledtext
 from website_status_checker.desktop.resources.styles import FONTS
-from website_status_checker.desktop.utils.formatters import format_time, format_rate, format_number, format_percentage
+from website_status_checker.desktop.utils.formatters import format_time, format_rate, format_number
 
 
 class StatsTab(ttk.Frame):
