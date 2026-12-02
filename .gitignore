@@ -39,11 +39,8 @@ ENV/
 htmlcov/
 .tox/
 
-# GUI specific
-gui/uploads/*
-!gui/uploads/.gitkeep
-gui/exports/*
-!gui/exports/.gitkeep
+# Web GUI data (when UPLOAD_DIR/EXPORT_DIR point inside the checkout)
+data/
 *.db
 *.sqlite
 *.sqlite3
@@ -56,8 +53,12 @@ logs/
 .DS_Store
 Thumbs.db
 
-# Project specific
+# Project specific: run outputs
 website_check_progress.json
+*.progress.json
+*.partial.csv
+website_status_results.*
+sample_results.csv
 results/
 output/
 
