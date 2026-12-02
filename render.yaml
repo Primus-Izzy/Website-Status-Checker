@@ -1,0 +1,54 @@
+# Render Blueprint: a small public demo of the web GUI.
+#
+# A public service that fetches arbitrary URLs can be abused to probe or
+# flood other sites, so the limits below are deliberately strict. Private,
+# loopback and link-local addresses (including cloud metadata endpoints)
+# are always refused, whatever these settings say.
+#
+# Deploy: Render dashboard -> New -> Blueprint -> select this repository.
+# Render builds the Dockerfile and sets PORT; the container honours it.
+services:
+  - type: web
+    name: website-status-checker-demo
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health/live
+    autoDeploy: false
+    envVars:
+      - key: ENV
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      # Per job: at most 100 rows from a file of at most 1 MB, 5 requests at a time.
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "1"
+      - key: MAX_URLS_PER_JOB
+        value: "100"
+      - key: MAX_CONCURRENCY_PER_JOB
+        value: "5"
+      - key: MAX_TIMEOUT_SECONDS
+        value: "10"
+      - key: MAX_RETRIES
+        value: "1"
+      # Whole service: three jobs at a time; jobs and files deleted after an hour.
+      - key: MAX_CONCURRENT_JOBS
+        value: "3"
+      - key: JOB_RETENTION_HOURS
+        value: "1"
+      # Per client IP address.
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_UPLOADS_PER_MINUTE
+        value: "5"
+      - key: RATE_LIMIT_JOBS_PER_HOUR
+        value: "10"
+      # Render's proxy appends the visitor's address to X-Forwarded-For, so
+      # the last entry identifies the client (the TCP peer is Render's proxy).
+      # After deploying, confirm that visitors on different networks do not
+      # share a limit; raise this value if Render adds more proxy hops.
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: ENABLE_METRICS
+        value: "false"
