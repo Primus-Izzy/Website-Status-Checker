@@ -1,460 +1,172 @@
 # Website Status Checker
 
-🚀 **High-Performance Website Status Validation at Scale**
+[![CI](https://github.com/Primus-Izzy/Website-Status-Checker/actions/workflows/ci.yml/badge.svg)](https://github.com/Primus-Izzy/Website-Status-Checker/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/website-status-checker)](https://pypi.org/project/website-status-checker/)
+[![Python](https://img.shields.io/pypi/pyversions/website-status-checker)](https://pypi.org/project/website-status-checker/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A powerful, asynchronous tool designed to check the status of thousands of websites efficiently. Built for enterprise-scale operations with support for concurrent processing, intelligent error handling, and comprehensive reporting.
+Check whether the websites in a CSV, Excel or text file are up. Website Status
+Checker requests every URL concurrently, follows redirects, retries transient
+failures and writes one result row per input row: the HTTP status, the final
+URL, the response time and, when a site is not reachable, why.
 
-[![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://python.org)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Status](https://img.shields.io/badge/status-production-brightgreen)](https://github.com/Primus-Izzy/website-status-checker)
+It comes with three front ends that share the same engine:
 
-## 🌟 Key Features
+- a **command-line tool** for scripts and large files (`website-status-checker`, or `wsc`),
+- a **web GUI** to upload a file and watch progress in the browser (`wsc-web`, or the Docker image),
+- a **desktop GUI** built with Tkinter (`wsc-desktop`).
 
-### 🚀 **High Performance**
-- **Concurrent Processing**: Up to 1000+ simultaneous HTTP requests
-- **Batch Processing**: Handle datasets with 100K+ URLs efficiently
-- **Memory Optimization**: Process large files without memory overflow
-- **Resume Capability**: Continue processing after interruptions
-
-### 🎯 **Smart Detection**
-- **URL Normalization**: Intelligent URL cleaning and validation
-- **Error Categorization**: Detailed error classification (DNS, SSL, timeout, etc.)
-- **Status Code Analysis**: Comprehensive HTTP response handling
-- **Redirect Following**: Track final URLs after redirects
-
-### 📊 **Comprehensive Reporting**
-- **Real-time Progress**: Live statistics and ETA calculations
-- **Success Rate Tracking**: Monitor active vs inactive websites
-- **Performance Metrics**: Processing speed and efficiency stats
-- **Export Formats**: CSV, JSON, and Excel output support
-
-### 🛡️ **Enterprise Ready**
-- **Error Recovery**: Automatic retry with exponential backoff
-- **SSL Handling**: Compatible with various certificate configurations
-- **Rate Limiting**: Respectful crawling to avoid overwhelming servers
-- **Logging**: Comprehensive debug and audit trails
-
-## 📈 Performance Benchmarks
-
-Based on real-world testing with 250,000+ websites:
-
-| Metric | Performance |
-|--------|------------|
-| **Processing Speed** | 500-2000 URLs/minute |
-| **Concurrent Requests** | Up to 1000 simultaneous |
-| **Success Rate** | 95%+ accurate status detection |
-| **Memory Usage** | <2GB for 100K URLs |
-| **Error Recovery** | 99%+ uptime during long runs |
-
-## 🚀 Quick Start
-
-### Installation
+## Install
 
 ```bash
-# Clone the repository
-git clone https://github.com/Primus-Izzy/website-status-checker.git
-cd website-status-checker
-
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Optional: Install GUI dependencies for web interface
-pip install -r requirements-gui.txt
+pip install website-status-checker          # command line, library and desktop GUI
+pip install "website-status-checker[web]"   # adds the web GUI
 ```
 
-### Choose Your Interface
+Python 3.9 to 3.13 is supported. The desktop GUI needs Tkinter, which most
+Python installers include; on Debian/Ubuntu install `python3-tk`.
 
-**Option 1: Desktop GUI (Native Application) ⭐ NEW!**
-```bash
-# Launch the native desktop application
-python run_desktop_gui.py
-
-# Features:
-# - Native tkinter interface (no browser needed)
-# - Real-time progress with live statistics
-# - Interactive results table with sorting/filtering
-# - Export to CSV, Excel, or JSON
-# - Works offline - no web server required
-#
-# See README_DESKTOP_GUI.md for full documentation
-```
-
-**Option 2: Web GUI (Recommended for team use)**
-```bash
-# Start the web interface
-python -m gui.main
-
-# Open browser to http://localhost:8000
-# Drag and drop your CSV/Excel file and start checking!
-```
-
-**Option 3: Command Line (For automation and scripting)**
+## Command line
 
 ```bash
-# Check a CSV file with URLs
-python src/cli.py websites.csv --output results.csv
-
-# High-performance processing
-python src/cli.py large_dataset.csv --output results.csv --concurrent 500 --batch-size 2000
-
-# Include inactive websites in results
-python src/cli.py websites.csv --output results.csv --include-inactive --include-errors
+website-status-checker websites.csv -o results.csv
+wsc companies.xlsx -o results.xlsx --url-column "Website URL"
+wsc urls.txt -o results.json --concurrent 200 --timeout 15
+wsc websites.csv -o active.csv --active-only
 ```
 
-### Input File Format
+Input is a `.csv`, `.xlsx`, `.xls` or `.txt` file (one URL per line). The URL
+column is `url` by default and is matched case-insensitively. URLs without a
+scheme get `https://`. The output format follows the output file's extension:
+`.csv`, `.json` or `.xlsx`.
 
-Create a CSV file with your URLs:
-
-```csv
-url
-https://isrealoyarinde.com
-https://contentika.com
-https://spinah.com
-https://nonexistent-site-12345.com
-```
-
-### Expected Output
-
-```csv
-url,normalized_url,status_result,status_code,error_category,error_message,response_time,timestamp,retry_count,final_url
-https://isrealoyarinde.com,https://isrealoyarinde.com,active,200,,OK,0.45,1640995200.0,0,https://isrealoyarinde.com/
-https://contentika.com,https://contentika.com,active,200,,OK,0.23,1640995200.5,0,https://contentika.com/
-https://spinah.com,https://spinah.com,active,200,,OK,0.67,1640995201.0,0,https://spinah.com/
-https://nonexistent-site-12345.com,https://nonexistent-site-12345.com,error,0,dns_error,DNS resolution failed,2.1,1640995203.0,2,
-```
-
-## 💡 Use Cases
-
-### 🏢 **Business Applications**
-- **Lead Validation**: Verify website status in prospect databases
-- **SEO Auditing**: Check link validity across large websites
-- **Competitor Analysis**: Monitor competitor website availability
-- **Data Quality**: Clean marketing databases of inactive websites
-
-### 🔧 **Technical Applications**
-- **Monitoring**: Large-scale website uptime monitoring
-- **Migration**: Validate URL redirects during site migrations
-- **Security**: Identify potentially compromised or suspicious sites
-- **Analytics**: Analyze website ecosystem health
-
-### 📊 **Research Applications**
-- **Academic Research**: Validate web-based data sources
-- **Market Research**: Assess industry website landscape
-- **Compliance**: Ensure business directory accuracy
-- **Archiving**: Identify sites for web archiving projects
-
-## 🛠️ Advanced Configuration
-
-### Command Line Options
+Every run prints a summary and exits with 0 on success, 1 on an input error,
+2 on a usage error and 130 when interrupted. Progress is recorded next to the
+output file after every batch, so an interrupted run continues where it
+stopped:
 
 ```bash
-python src/cli.py [INPUT_FILE] [OPTIONS]
-
-# Core Options:
---output, -o          Output file path
---url-column         Column name containing URLs (default: 'url')
---concurrent         Max concurrent requests (default: 100)
---batch-size         URLs per batch (default: 1000)
---timeout            Request timeout in seconds (default: 10)
---retry-count        Number of retry attempts (default: 2)
-
-# Output Control:
---include-inactive   Include inactive websites in results
---include-errors     Include error websites in results  
---active-only        Only output active websites
---format             Output format: csv, json, xlsx
-
-# Performance:
---memory-efficient   Enable memory-efficient processing
---save-interval      Save results every N batches (default: 10)
---resume             Resume interrupted processing
-
-# Debugging:
---verbose, -v        Enable verbose logging
---debug              Enable debug logging
---log-file           Save logs to file
---quiet, -q          Suppress all output except errors
+wsc big-list.csv -o results.csv --resume
 ```
 
-### Example Configurations
+See [docs/cli.md](docs/cli.md) for every option.
 
-#### **High-Volume Processing (100K+ URLs)**
+### What the results mean
+
+| column | meaning |
+|---|---|
+| `url` | the value from the input file |
+| `normalized_url` | the URL that was requested (empty if the value was rejected) |
+| `status_result` | `active`, `inactive`, `error`, `timeout` or `invalid_url` |
+| `status_code` | HTTP status of the final response, `0` if there was none |
+| `error_category` | why a site is not active (see below), empty when active |
+| `error_message` | details, e.g. `HTTP 404 Not Found` or `DNS lookup failed: ...` |
+| `response_time` | seconds until the final response headers arrived (last attempt) |
+| `timestamp` | Unix time when the check started |
+| `retry_count` | retries performed |
+| `final_url` | URL after redirects |
+
+`status_result` is `active` for any 2xx response after redirects and
+`inactive` for any other HTTP status (403, 404, 500, ...). The error
+categories are `http_error`, `dns_error`, `connection_error`, `ssl_error`,
+`timeout_error`, `redirect_error` (loops, more than 10 redirects, non-HTTP
+targets), `blocked_error` (see Security) and `invalid_url_error`.
+
+Timeouts, connection errors and `429`/`503` responses are retried with
+exponential backoff; a `Retry-After` of up to 30 seconds is honoured.
+Certificate errors are not retried. Repeated URLs in a batch are requested
+once and every input row still gets its result.
+
+### Performance
+
+Requests run concurrently (`--concurrent`, default 100) with at most
+`--per-host` (default 10) at a time to the same host. Input is streamed and
+results are appended batch by batch, so memory does not grow with the size
+of the input. In a local test against a fixture server, 50,000 rows took
+about 9 seconds with a peak of about 110 MB, the same as just importing the
+package and pandas. Real-world throughput depends on DNS, the network and the
+sites being checked.
+
+## Web GUI
+
 ```bash
-python src/cli.py massive_dataset.csv \
-  --output results.csv \
-  --concurrent 300 \
-  --batch-size 5000 \
-  --timeout 15 \
-  --memory-efficient \
-  --save-interval 5 \
-  --log-file processing.log
+pip install "website-status-checker[web]"
+wsc-web                  # http://127.0.0.1:8000
 ```
 
-#### **Quality-Focused Processing**
+or with Docker:
+
 ```bash
-python src/cli.py websites.csv \
-  --output detailed_results.csv \
-  --concurrent 50 \
-  --timeout 30 \
-  --retry-count 3 \
-  --include-inactive \
-  --include-errors \
-  --format json \
-  --verbose
+docker run --rm -p 8000:8000 ghcr.io/primus-izzy/website-status-checker
 ```
 
-#### **Resume Interrupted Processing**
+Upload a file, pick the URL column, start the job and follow its progress
+live; then filter the results, page through them and download them as CSV,
+JSON or Excel. Jobs can be cancelled; results so far are kept. Settings such as
+per-job limits and rate limits are environment variables, listed in
+[.env.example](.env.example) and [docs/web-gui.md](docs/web-gui.md). Job state
+is kept in memory, so the app runs as a single process and jobs are lost on
+restart. Deployment notes, including a Render blueprint for a small public
+demo, are in [docs/deployment.md](docs/deployment.md).
+
+## Desktop GUI
+
 ```bash
-python src/cli.py websites.csv \
-  --output results.csv \
-  --resume \
-  --verbose
+wsc-desktop
 ```
 
-## 📊 Understanding Results
+Choose a file, adjust the settings and start; the window shows progress,
+statistics and a sortable, filterable results table. A run can be paused and
+resumed, or stopped with the results so far kept. See
+[docs/desktop-gui.md](docs/desktop-gui.md).
 
-### Status Categories
-
-| Status | Description | Action |
-|--------|------------|--------|
-| `active` | HTTP 200 response | ✅ Website is accessible |
-| `inactive` | Non-200 HTTP response | ⚠️ Check website issues |
-| `error` | Connection/DNS/SSL error | ❌ Website unavailable |
-| `timeout` | Request timed out | 🕐 Slow or unresponsive |
-| `invalid_url` | Malformed URL | 🔧 Fix URL format |
-
-### Error Categories
-
-| Category | Description | Common Causes |
-|----------|------------|---------------|
-| `dns_error` | Domain name resolution failed | Domain expired, DNS misconfiguration |
-| `connection_error` | Cannot connect to server | Server down, firewall blocking |
-| `ssl_error` | SSL/TLS certificate issues | Expired/invalid certificates |
-| `http_error` | HTTP-level errors | Server errors, authentication required |
-| `timeout_error` | Request timed out | Slow server, network issues |
-
-## 🔧 API Usage
-
-For programmatic use in your Python applications:
+## Library
 
 ```python
 import asyncio
-from pathlib import Path
-from src.batch_processor import BatchProcessor, BatchConfig
-from src.website_status_checker import WebsiteStatusChecker
+from website_status_checker import WebsiteStatusChecker
 
-async def check_websites():
-    # Configure batch processing
-    config = BatchConfig(
-        batch_size=1000,
-        max_concurrent=100,
-        timeout=10,
-        include_inactive=True
-    )
-    
-    # Process file
-    processor = BatchProcessor(config)
-    stats = await processor.process_file(
-        input_file=Path("websites.csv"),
-        output_file=Path("results.csv"),
-        url_column="url"
-    )
-    
-    print(f"Processed {stats.total_input_urls} URLs")
-    print(f"Found {stats.active_websites} active websites")
-    print(f"Success rate: {stats.success_rate:.2f}%")
+async def main():
+    async with WebsiteStatusChecker(timeout=10) as checker:
+        for result in await checker.check_websites_batch(["python.org", "https://httpbin.org/status/404"]):
+            print(result.url, result.status_result.value, result.status_code, result.error_message)
 
-# Run processing
-asyncio.run(check_websites())
+asyncio.run(main())
 ```
 
-### Check Single URLs
+`BatchProcessor` processes whole files with progress callbacks and resume
+support. See [docs/library.md](docs/library.md) and
+[examples/library_usage.py](examples/library_usage.py).
 
-```python
-import asyncio
-from src.website_status_checker import WebsiteStatusChecker
+## Security
 
-async def check_single_url():
-    checker = WebsiteStatusChecker()
-    
-    result = await checker.check_website("https://isrealoyarinde.com")
-    
-    print(f"URL: {result.url}")
-    print(f"Status: {result.status_result}")
-    print(f"Status Code: {result.status_code}")
-    print(f"Response Time: {result.response_time:.2f}s")
-    
-    await checker.close()
+- **TLS certificates are verified.** `--disable-ssl-verify` turns this off and
+  should only be used for testing.
+- **Private and internal addresses are refused** (loopback, RFC 1918, link-local
+  including cloud metadata at 169.254.169.254, carrier-grade NAT, `localhost`,
+  `.local`, `.internal`). This applies to IP literals, to host names that
+  resolve to such addresses and to every redirect target, so the web GUI
+  cannot be used to reach the network it runs in. Library users on a trusted
+  network can pass `allow_private_networks=True`.
+- The web GUI escapes all result data, serves a strict Content Security Policy,
+  limits upload size, rows, concurrency and running jobs, and rate-limits
+  uploads and jobs per client.
 
-asyncio.run(check_single_url())
-```
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-## 📁 Project Structure
+## Development
 
-```
-website-status-checker/
-├── src/
-│   ├── website_status_checker.py    # Core status checking engine
-│   ├── batch_processor.py           # Batch processing logic
-│   ├── cli.py                       # Command-line interface
-│   └── __init__.py                  # Package initialization
-├── examples/
-│   ├── sample_websites.csv          # Example input file
-│   ├── batch_processing_example.py  # Batch processing script
-│   └── api_usage_examples.py        # API usage examples
-├── docs/
-│   ├── API.md                       # API documentation
-│   ├── CONFIGURATION.md             # Configuration guide
-│   ├── PERFORMANCE.md               # Performance tuning
-│   └── TROUBLESHOOTING.md          # Common issues
-├── tests/
-│   ├── test_checker.py              # Unit tests
-│   ├── test_batch_processor.py      # Batch processing tests
-│   └── test_integration.py          # Integration tests
-├── README.md                        # This file
-├── requirements.txt                 # Python dependencies
-├── setup.py                         # Package setup
-└── LICENSE                          # MIT license
-```
-
-## 🔧 Requirements
-
-### System Requirements
-- **Python**: 3.8 or higher
-- **Memory**: 2GB+ RAM (4GB+ for large datasets)
-- **Network**: Stable internet connection
-- **Storage**: Varies by dataset size
-
-### Python Dependencies
-- **aiohttp**: Asynchronous HTTP client
-- **pandas**: Data manipulation and analysis
-- **asyncio**: Asynchronous programming support
-
-Full dependency list in [requirements.txt](requirements.txt)
-
-## 🚀 Performance Optimization
-
-### For Large Datasets (100K+ URLs)
 ```bash
-# Optimize for speed
---concurrent 500 --batch-size 5000 --timeout 8
-
-# Optimize for memory
---memory-efficient --batch-size 1000 --save-interval 5
-
-# Balance speed and reliability
---concurrent 200 --batch-size 2000 --timeout 15 --retry-count 1
+git clone https://github.com/Primus-Izzy/Website-Status-Checker.git
+cd Website-Status-Checker
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+pytest                   # no internet access needed: tests use a local fixture server
+ruff check src tests examples
 ```
 
-### System Tuning Tips
-1. **Increase system ulimits** for file descriptors
-2. **Monitor network bandwidth** to avoid saturation
-3. **Use SSD storage** for better I/O performance
-4. **Run during off-peak hours** for better network conditions
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md).
 
-## 🐛 Troubleshooting
+## License
 
-### Common Issues
-
-#### **High Memory Usage**
-```bash
-# Solution: Enable memory-efficient mode
-python src/cli.py input.csv --memory-efficient --batch-size 500
-```
-
-#### **Too Many Connection Errors**
-```bash
-# Solution: Reduce concurrent requests
-python src/cli.py input.csv --concurrent 50 --timeout 20
-```
-
-#### **Slow Processing**
-```bash
-# Solution: Optimize for speed
-python src/cli.py input.csv --concurrent 200 --timeout 5 --retry-count 1
-```
-
-See [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) for detailed solutions.
-
-## 📈 Real-World Results
-
-### Case Study: 250K Website Validation
-
-**Dataset**: Fortune 500 company database with 250,000 websites
-**Configuration**: 200 concurrent requests, 2000 batch size
-**Results**:
-- **Processing Time**: 4.2 hours
-- **Success Rate**: 94.7% (236,750 successfully processed)
-- **Active Websites**: 189,400 (75.8% active rate)
-- **Performance**: 1,650 URLs/minute average
-- **Memory Usage**: Peak 1.8GB RAM
-
-## 🤝 Contributing
-
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-### Quick Start for Contributors
-```bash
-git clone https://github.com/Primus-Izzy/website-status-checker.git
-cd website-status-checker
-python -m venv dev-env
-source dev-env/bin/activate
-pip install -r requirements.txt
-pip install -r requirements-dev.txt
-pytest tests/
-```
-
-## 📄 License
-
-This project is licensed under the MIT License - see [LICENSE](LICENSE) for details.
-
-## 🙋‍♂️ Support & Community
-
-- **Documentation**: Comprehensive guides in the `docs/` directory
-- **Issues**: Report bugs via [GitHub Issues](https://github.com/Primus-Izzy/website-status-checker/issues)
-- **Discussions**: Ask questions in [GitHub Discussions](https://github.com/Primus-Izzy/website-status-checker/discussions)
-- **Email**: contact@isrealoyarinde.com (for enterprise inquiries)
-
-## 🌐 Web GUI (NEW!)
-
-A modern web interface is now available with real-time monitoring and interactive features!
-
-### Features
-- **Real-time Progress Tracking**: Live updates via Server-Sent Events
-- **Interactive Charts**: Visual status distribution and processing rate
-- **Drag-and-Drop Upload**: Easy CSV/Excel file handling
-- **Results Management**: Filter, sort, and export results
-- **Responsive Design**: Works on desktop and mobile
-
-### Quick Start
-```bash
-# Install GUI dependencies
-pip install -r requirements-gui.txt
-
-# Start the web server
-python -m gui.main
-
-# Open browser to http://localhost:8000
-```
-
-See [GUI_README.md](GUI_README.md) for complete GUI documentation.
-
-## 🗺️ Roadmap
-
-- [x] **Real-time Dashboard**: Web interface for monitoring ✅ COMPLETED
-- [x] **API Server**: REST API for remote processing ✅ COMPLETED
-- [x] **Desktop GUI**: Native tkinter application ✅ COMPLETED
-- [ ] **Docker Support**: Containerized deployment
-- [ ] **Cloud Integration**: AWS/GCP batch processing
-- [ ] **Machine Learning**: Predictive website health scoring
-- [ ] **Historical Tracking**: Long-term website status trends
-
----
-
-**Made with ❤️ for anyone who need to validate websites at scale**
-
-*Last updated: January 2026*
+MIT, see [LICENSE](LICENSE).
