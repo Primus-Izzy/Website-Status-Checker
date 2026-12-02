@@ -241,3 +241,10 @@ def test_production_settings():
     assert Settings(env="production", allowed_origins="*").validate_production_config()[0].startswith("CRITICAL")
     with pytest.raises(ValueError):
         Settings(env="prod")
+
+
+def test_empty_directory_settings_use_the_default():
+    """UPLOAD_DIR= copied from .env.example used to store uploads in the current directory."""
+    settings = Settings(upload_dir="", export_dir="  ")
+    assert settings.upload_dir.endswith("uploads") and Path(settings.upload_dir).is_absolute()
+    assert settings.export_dir.endswith("exports") and Path(settings.export_dir).is_absolute()

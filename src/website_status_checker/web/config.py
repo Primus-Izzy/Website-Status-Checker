@@ -77,6 +77,14 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="ignore")
 
+    @field_validator("upload_dir", "export_dir", mode="before")
+    @classmethod
+    def default_when_empty(cls, value, info):
+        """An empty value (e.g. ``UPLOAD_DIR=`` copied from .env.example) means the default."""
+        if value is None or not str(value).strip():
+            return str(_DEFAULT_DATA_DIR / ("uploads" if info.field_name == "upload_dir" else "exports"))
+        return value
+
     @field_validator("env")
     @classmethod
     def validate_env(cls, value):

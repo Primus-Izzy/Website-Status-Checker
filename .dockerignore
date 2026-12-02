@@ -1,73 +1,26 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-env/
-venv/
-ENV/
+# Only pyproject.toml, README.md, LICENSE, MANIFEST.in and src/ are needed to build the image.
+.git
+.github
+.dk
+.claude
+**/__pycache__
+**/*.py[cod]
+*.egg-info
 build/
-develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-.DS_Store
-
-# Testing
+.venv/
+venv/
+env/
 .pytest_cache/
-.coverage
+.ruff_cache/
+.mypy_cache/
 htmlcov/
-.tox/
+.coverage*
 coverage.xml
-*.cover
-
-# Git
-.git/
-.gitignore
-.gitattributes
-
-# Documentation
-*.md
+.env
+.env.*
+data/
+tests/
 docs/
 examples/
-
-# Local development
-.env
-.env.local
-*.db
-*.db-journal
-jobs.db*
-gui/uploads/*
-gui/exports/*
-logs/
-nul
-
-# CI/CD
-.github/
-.travis.yml
-.circleci/
-
-# Other
-TODO.md
-FIXES_IMPLEMENTED.md
-PRODUCTION_READINESS_REPORT.md
-PRODUCTION_FIXES_PLAN.md
-PHASE2_COMPLETE.md
+*.log
