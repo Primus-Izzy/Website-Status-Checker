@@ -54,7 +54,7 @@ dependencies = [
 [project.optional-dependencies]
 # Web GUI (FastAPI). "gui" is kept as an alias of "web".
 web = [
-    "fastapi>=0.100",
+    "fastapi>=0.108",  # Starlette >= 0.29: TemplateResponse(request, name, context)
     "uvicorn[standard]>=0.23",
     "jinja2>=3.1",
     "python-multipart>=0.0.7",
