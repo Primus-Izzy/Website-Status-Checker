@@ -157,6 +157,8 @@ def test_upload_rate_limit_per_client(test_client, monkeypatch):
         )
         statuses.append(response.status_code)
     assert statuses == [200, 200, 429]
+    assert 0 < int(response.headers["retry-after"]) <= 61
+    assert "Rate limit exceeded" in response.json()["detail"]
 
 
 def test_forwarded_for_used_only_with_trusted_proxies(test_client, monkeypatch):

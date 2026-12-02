@@ -8,9 +8,11 @@ client can set, so the limits could be bypassed.
 """
 
 import logging
+import time
 
 from fastapi import Request
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from fastapi.responses import JSONResponse
+from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
@@ -35,8 +37,28 @@ limiter = Limiter(
     enabled=get_settings().rate_limit_enabled,
     storage_uri="memory://",
     strategy="fixed-window",
-    headers_enabled=True,  # rate-limited endpoints take a `response: Response` argument for this
+    # slowapi's header injection adds Retry-After (time until the window
+    # resets) to every response of a limited endpoint and overrides the
+    # Retry-After of other 429/503 responses, so 429s are built below instead.
+    headers_enabled=False,
 )
+
+
+def rate_limit_exceeded(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    """429 with a Retry-After that says when the client's window resets."""
+    retry_after = 60
+    view_limit = getattr(request.state, "view_rate_limit", None)
+    if view_limit:
+        try:
+            reset_time, _remaining = limiter.limiter.get_window_stats(view_limit[0], *view_limit[1])
+            retry_after = max(1, int(reset_time - time.time()) + 1)
+        except Exception:  # noqa: BLE001 - the header is advisory
+            pass
+    return JSONResponse(
+        status_code=429,
+        content={"detail": f"Rate limit exceeded ({exc.detail}). Try again in {retry_after} seconds."},
+        headers={"Retry-After": str(retry_after)},
+    )
 
 
 def upload_limit() -> str:
@@ -50,7 +72,7 @@ def jobs_limit() -> str:
 def setup_rate_limiting(app) -> None:
     settings = get_settings()
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded)
     if not settings.rate_limit_enabled:
         logger.warning("Rate limiting is DISABLED")
         return

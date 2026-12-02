@@ -1,5 +1,6 @@
 """Drive the real Tkinter window (skipped when Tkinter or a display is not available)."""
 
+import gc
 import time
 
 import pandas as pd
@@ -32,6 +33,10 @@ def window(monkeypatch, temp_dir):
     win.shutdown()
     win.process_controller.wait(10)
     root.destroy()
+    # Collect Tk variables here; collected later in a worker thread they warn
+    # "main thread is not in main loop".
+    del win
+    gc.collect()
 
 
 def pump(window, condition, timeout=30):

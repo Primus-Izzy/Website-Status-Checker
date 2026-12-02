@@ -22,7 +22,6 @@ class TestFileUploadSizeLimits:
         response = test_client.post("/api/upload/", files={"file": ("test.csv", BytesIO(CSV), "text/csv")})
         assert response.status_code == 200, response.text
         assert response.json()["url_count"] == 1
-        assert "x-ratelimit-limit" in {k.lower() for k in response.headers}
 
     def test_upload_exceeds_limit_rejected(self, test_client):
         large_size = get_settings().max_upload_size_bytes + 1024 * 1024
