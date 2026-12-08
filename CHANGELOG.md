@@ -36,7 +36,7 @@ wired into the application and has been removed (see "Removed").
   pagination, CSV/JSON/Excel downloads and a URL-column picker.
 - Desktop GUI: working Pause/Resume, URL-column drop-down, input validation.
 - A Docker image (`ghcr.io/primus-izzy/website-status-checker`), a Render
-  blueprint for a rate-limited demo, CI on Python 3.9-3.13 and a release
+  blueprint for a rate-limited demo, CI on Python 3.10-3.13 and a release
   workflow with PyPI trusted publishing.
 - A test suite that needs no internet access, built around a local HTTP/HTTPS
   fixture server (redirect chains and loops, 4xx/5xx, 429/503, slow
@@ -59,7 +59,8 @@ wired into the application and has been removed (see "Removed").
   longer validates web-server settings.
 - The web GUI binds to 127.0.0.1 by default (`wsc-web`), stores data in the
   system temp directory (`UPLOAD_DIR`/`EXPORT_DIR`), and uses no CDN assets.
-- Requires Python 3.9 or newer; dependency upper bounds were removed
+- Requires Python 3.10 or newer (3.9 reached end of life in October 2025);
+  dependency upper bounds were removed
   (pandas 1.5 to 3.x, numpy 2, urllib3 2 now work). Unused dependencies
   (click, numpy, urllib3, certifi, python-dotenv, pyyaml, psutil, validators,
   tqdm, orjson, asyncio-throttle) are no longer installed.

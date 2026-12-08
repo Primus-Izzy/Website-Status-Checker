@@ -23,7 +23,7 @@ pip install website-status-checker          # command line, library and desktop 
 pip install "website-status-checker[web]"   # adds the web GUI
 ```
 
-Python 3.9 to 3.13 is supported. The desktop GUI needs Tkinter, which most
+Python 3.10 to 3.13 is supported. The desktop GUI needs Tkinter, which most
 Python installers include; on Debian/Ubuntu install `python3-tk`.
 
 ## Command line

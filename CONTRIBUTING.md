@@ -13,8 +13,7 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"              # package, web extra, pytest, ruff, trustme
 ```
 
-Python 3.9 to 3.13 is supported; please keep code compatible with 3.9 (no
-`match`, no `X | Y` type unions at runtime).
+Python 3.10 to 3.13 is supported; please keep code compatible with 3.10.
 
 ## Run the checks
 
